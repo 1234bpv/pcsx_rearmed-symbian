@@ -226,6 +226,10 @@ struct regstat
   uint64_t u;
 };
 
+// the const tracking is very limited; if a handler (like mul) has no propagation
+// implemented it just clears 'isconst' for its sources and the "constness" is lost,
+// even when the const knowledge could be useful later
+
 struct ht_entry
 {
   u_int vaddr[2];
@@ -456,8 +460,10 @@ struct compile_state
   u_int *source;
   u_int start;
   int slen;
-  int is_delayslot;
   int linkcount;
+  int8_t is_delayslot;
+  int8_t maybe_cache_isolated;
+  int8_t unused[2];
   void *instr_addr[MAXBLOCK];
   struct link_entry link_addr[MAXBLOCK];
   uint64_t unneeded_reg[MAXBLOCK];
@@ -3703,7 +3709,7 @@ static u_int resolve_const_io(int i, const struct regstat *i_regs, int *is_const
   }
   else if (is_ram_addr(addr))
     addr = *(u_int *)(psxRegs.ptrs.psxM + (addr & 0x1ffffc)) + cinfo[i].imm;
-  // this seems to do more hard than good, scratchpad data is just too volatile
+  // this seems to do more harm than good, scratchpad data is just too volatile
   //else if ((addr >> 10) == (0x1f800000u >> 10))
   //  addr = *(u_int *)(psxRegs.ptrs.psxH + (addr & 0x0003fc)) + cinfo[i].imm;
   else
@@ -3975,7 +3981,7 @@ static void store_assemble(struct compile_state *st, int i,
   u_int saddr_likely = 0;
   u_int saddr_const = resolve_const_io(i, i_regs, &c, &saddr_likely);
   int ram80x_io = (signed int)saddr_const < (signed int)(0x80000000 + RAM_SIZE);
-  int inline_slow_io = saddr_likely != 0;
+  int inline_slow_io = saddr_likely != 0 || st->maybe_cache_isolated;
   int scratch = !c && is_scratch_access(st, i);
   int tl = get_reg(i_regs->regmap, dops[i].rs2);
   assert(tl>=0);
@@ -3985,14 +3991,16 @@ static void store_assemble(struct compile_state *st, int i,
 #if defined(HOST_IMM8)
   // The invalid_code byte is read right after the store, and that megabyte
   // table is almost never in the 16 KB cache. Start its line before the store.
-  if (((!c && !inline_slow_io && !scratch) || is_ram_addr(saddr_const))
+  if (!inline_slow_io && ((!c && !scratch) || is_ram_addr(saddr_const))
       && store_smc_check_needed(st, i)) {
     int ir_pf = get_reg(i_regs->regmap, INVCP);
     if (ir_pf >= 0)
       emit_prefetch_indexedsr12_reg(ir_pf, addr_hr);
   }
 #endif
-  if (!c && !inline_slow_io) {
+  if (inline_slow_io)
+    /* no direct write */;
+  else if (!c) {
     addr_hr_io = addr_hr;
     jaddr = emit_fastpath_cmp_jump(st, i, i_regs, addr_hr,
               &offset_reg, &addr_hr_io, ccadj_);
@@ -4030,10 +4038,12 @@ static void store_assemble(struct compile_state *st, int i,
   else if (inline_slow_io)
     do_write_slow(st, i, i_regs, type, NULL, addr_hr, ccadj_, reglist, 1);
 
-  if ((!c && !inline_slow_io && !scratch) || is_ram_addr(saddr_const))
-    do_store_smc_check(st, i, i_regs, reglist, addr_hr);
-  if (c && !ram80x_io)
-    inline_writestub(type, i, saddr_const, i_regs->regmap, dops[i].rs2, ccadj_, reglist);
+  if (!inline_slow_io) {
+    if ((!c && !scratch) || is_ram_addr(saddr_const))
+      do_store_smc_check(st, i, i_regs, reglist, addr_hr);
+    if (c && !ram80x_io)
+      inline_writestub(type, i, saddr_const, i_regs->regmap, dops[i].rs2, ccadj_, reglist);
+  }
   // basic current block modification detection...
   // not looking back as that should be in mips cache already
   // (see Spyro2 title->attract mode)
@@ -4188,6 +4198,11 @@ static void cop0_assemble(struct compile_state *st, int i,
     char copr=(st->source[i]>>11)&0x1f;
     assert(s>=0);
     wb_register(dops[i].rs1,i_regs->regmap,i_regs->dirty);
+    if (copr == 12) {
+      // set it for the whole remainder of the block due to poor constant propagation
+      if (s >= 0 && ((i_regs->wasconst >> s) & 1))
+        st->maybe_cache_isolated |= (constmap[i][s] >> 16) & 1;
+    }
     if (copr == 12 || copr == 13) {
       emit_readword(&last_count,HOST_TEMPREG);
       if (cc != HOST_CCREG)
@@ -6785,6 +6800,7 @@ static void sjump_assemble(struct compile_state *st, int i, const struct regstat
         load_reg(regs[i].regmap,branch_regs[i].regmap,ROREG);
       load_regs(regs[i].regmap,branch_regs[i].regmap,CCREG,INVCP);
       ds_assemble(st, i+1, &branch_regs[i]);
+      drc_dbg_emit_wb_dirtys(i+1, &branch_regs[i]);
       cc=get_reg(branch_regs[i].regmap,CCREG);
       if(cc==-1) {
         emit_loadreg(CCREG,cc=HOST_CCREG);
@@ -9982,6 +9998,7 @@ static int noinline new_recompile_block(u_int addr)
   st.linkcount = 0;
   stubcount = 0;
   st.is_delayslot = 0;
+  st.maybe_cache_isolated = 0;
   u_int dirty_pre = 0;
   u_char *beginning = start_block(MAX_OUTPUT_BLOCK_SIZE);
   void *instr_addr0_override = NULL;

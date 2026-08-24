@@ -351,8 +351,6 @@ static struct compile_info
   static struct regstat branch_regs[MAXBLOCK];
   static struct code_stub stubs[MAXBLOCK];
   static int stubcount;
-  static u_int literals[1024][2];
-  static int literalcount;
   static u_int stop_after_jal;
   static u_int ni_count;
   static u_int err_print_count;
@@ -7041,7 +7039,6 @@ void new_dynarec_clear_full(void)
   memset(invalid_code,1,sizeof(invalid_code));
   hash_table_clear();
   mini_ht_clear();
-  literalcount=0;
   stop_after_jal=0;
   ni_count=0;
   err_print_count=0;
@@ -8787,7 +8784,7 @@ static noinline NO_IVOPTS void pass4_cull_unused_regs(struct compile_state *st)
     signed char *map = regs[i].regmap, *entry = regs[i].regmap_entry, *pre = regmap_pre[i];
     u_int m, cull, set[2] = {0,0};
     int hr;
-    __builtin_prefetch(regs[i-2].regmap);
+    if (i > 1) __builtin_prefetch(regs[i-2].regmap);
     if(dops[i].is_jump)
     {
       if(cinfo[i].ba<st->start || cinfo[i].ba>=(st->start+st->slen*4))
@@ -9460,7 +9457,7 @@ static noinline NO_IVOPTS void pass6_clean_registers_r(struct compile_state *st,
     u_int candirty = regmap_guest(map) | cc;                      // only mips registers and CCREG
     u_int written = get_regm2(map, dops[i].rt1, dops[i].rt2);     // by the instruction
     u_int same;
-    __builtin_prefetch(regs[i-1].regmap);
+    if (i) __builtin_prefetch(regs[i-1].regmap);
     if(dops[i].is_jump)
     {
       const signed char *bmap = branch_regs[i].regmap;
@@ -9853,6 +9850,7 @@ static int noinline new_recompile_block(u_int addr)
     }
     return -1;
   }
+  arch_begin_block();
 
   // this is just for speculation
   for (i = 1; i < 32; i++) {

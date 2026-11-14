@@ -2102,7 +2102,8 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
       }
 #endif // HAVE_ARMV5
       case GTEOP_RTPS:
-        if (shift && !lm) {
+        // the asm projection ignores the aspect multipliers; the C handlers apply them
+        if (shift && !lm && g_gte_fx_q12 == 4096 && g_gte_fy_q12 == 4096) {
 #if defined(__ARM_NEON__)
           handler = need_flags ? gteRTPS_sf1lm0_neon : gteRTPS_sf1lm0_nf_neon;
 #elif defined(HAVE_ARMV5)
@@ -2111,7 +2112,8 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
         }
         goto do_handler;
       case GTEOP_RTPT:
-        if (shift && !lm) {
+        // the asm projection ignores the aspect multipliers; the C handlers apply them
+        if (shift && !lm && g_gte_fx_q12 == 4096 && g_gte_fy_q12 == 4096) {
 #if defined(__ARM_NEON__)
           handler = need_flags ? gteRTPT_sf1lm0_neon : gteRTPT_sf1lm0_nf_neon;
 #elif defined(HAVE_ARMV5)

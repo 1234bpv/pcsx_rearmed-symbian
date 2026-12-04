@@ -27,6 +27,11 @@ u32 gteMAC123f_arm(psxCP2Regs *regs, s32 vx, s32 vy, s32 vz,
 void gteRTPS_sf1lm0_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteRTPT_sf1lm0_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteRTPS_sf1lm0_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
+// X projected with 3/4 of the quotient: g_gte_fx_q12 == 3072, g_gte_fy_q12 == 4096 (16:9).
+void gteRTPS_sf1lm0_ws_arm(psxCP2Regs *cp2_regs, u32 opcode);
+void gteRTPS_sf1lm0_ws_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
+void gteRTPT_sf1lm0_ws_arm(psxCP2Regs *cp2_regs, u32 opcode);
+void gteRTPT_sf1lm0_ws_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteRTPT_sf1lm0_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteNCLIP_arm(psxCP2Regs *cp2_regs, u32 opcode);
 

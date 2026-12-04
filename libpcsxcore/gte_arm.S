@@ -8,12 +8,29 @@
 #include "arm_features.h"
 #include "new_dynarec/linkage_offsets.h"
 
-#ifdef FLAGLESS
+// WS: the widescreen copies of RTPS and RTPT (gte_ws_arm.S, gte_ws_nf_arm.S). X is projected
+// with 3/4 of the quotient, as the C handlers do for g_gte_fx_q12 == 3072, and Y as usual.
+#if defined(WS) && defined(FLAGLESS)
+#define gteRTPS_sf1lm0_arm gteRTPS_sf1lm0_ws_nf_arm
+#define gteRTPT_sf1lm0_arm gteRTPT_sf1lm0_ws_nf_arm
+#elif defined(WS)
+#define gteRTPS_sf1lm0_arm gteRTPS_sf1lm0_ws_arm
+#define gteRTPT_sf1lm0_arm gteRTPT_sf1lm0_ws_arm
+#elif defined(FLAGLESS)
 #define gteRTPS_sf1lm0_arm gteRTPS_sf1lm0_nf_arm
 #define gteRTPT_sf1lm0_arm gteRTPT_sf1lm0_nf_arm
+#endif
+#ifdef FLAGLESS
 #define F(...)
 #else
 #define F(code...) code
+#endif
+#ifdef WS
+#define WS_(code...) code
+#define NWS(...)
+#else
+#define WS_(...)
+#define NWS(code...) code
 #endif
 #ifdef HAVE_ARMV6
 #define V6(code...) code
@@ -210,9 +227,11 @@ FUNCTION(gteRTPS_sf1lm0_arm):     @ r0=CP2 (d,c),
     orr         r5, r5, r8, lsl #16
     cmp         r5, r4
     subhs       r5, r4, #1           @ quotient
+WS_(sub         r3, r5, r5, lsr #2 ) @ quotient * 3/4, for X
     mov         r4, r1,  asr #31
     mov         r8, r12, asr #31
-    smlal       r1, r4, r10, r5      @ mac0_0 = gteOFX + gteIR1 * quotient @ slow :(
+NWS(smlal       r1, r4, r10, r5    ) @ mac0_0 = gteOFX + gteIR1 * quotient @ slow :(
+WS_(smlal       r1, r4, r10, r3    )
     smlal       r12,r8, r11, r5      @ mac0_1 = gteOFY + gteIR2 * quotient
     ldr         r9, [r0, #4*(32+28)] @ gteDQB
     ldrsh       r2, [r0, #4*(32+27)] @ gteDQA
@@ -518,9 +537,11 @@ FUNCTION(gteRTPT_sf1lm0_arm):     @ r0=CP2 (d,c),
     mov         r1, r2, asr #31
     mov         r6, r3, asr #31
     mov         r10,r2
-    smlal       r2, r1, r4, r7    @ mac0_0 = gteOFX + gteIR1 * quotient @ slow :(
+NWS(smlal       r2, r1, r4, r7    ) @ mac0_0 = gteOFX + gteIR1 * quotient @ slow :(
     mov         r11,r3
     smlal       r3, r6, r5, r7    @ mac0_1 = gteOFY + gteIR2 * quotient
+WS_(sub         r7, r7, r7, lsr #2 ) @ the quotient of v0 is not needed after this
+WS_(smlal       r2, r1, r4, r7    )
     ldrd_       r4, r5, sp, 4*(8+3) @ mac|12 v1
     ssatx_prep  r7, 16
     ssatx       r12,r4, r7, 16    @ ir1 v1
@@ -531,8 +552,10 @@ FUNCTION(gteRTPT_sf1lm0_arm):     @ r0=CP2 (d,c),
     mov         r4,  r10, asr #31
  F( orrne       lr, #(1<<24) )    @ IR1/limB1
     mov         r7,  r11, asr #31
-    smlal       r10, r4, r12, r8  @ mac1_0
+NWS(smlal       r10, r4, r12, r8  ) @ mac1_0
     smlal       r11, r7, r2,  r8  @ mac1_1
+WS_(sub         r8, r8, r8, lsr #2 ) @ the quotient of v1 is not needed after this
+WS_(smlal       r10, r4, r12, r8  )
  F( cmp         r2, r5       )
  F( orrne       lr, #(1<<23) )    @ IR2/limB2
     mov         r3, r3, lsr #16
@@ -594,10 +617,12 @@ V6( ssat        r7, #11, r2  )
  F( orrne       lr, #(1<<23) )       @ IR2/limB2
     mov         r4, r3, asr #31
     ldrsh       r6, [r0, #4*(32+27)] @ gteDQA
-    smlal       r2, r1, r10, r9      @ mac2_0 = gteOFX + gteIR1 * quotient
+NWS(smlal       r2, r1, r10, r9      ) @ mac2_0 = gteOFX + gteIR1 * quotient
     mov         r12,r5, asr #31
     smlal       r3, r4, r11, r9      @ mac2_1 = gteOFY + gteIR2 * quotient
     smlal       r5, r12,r6,  r9      @ mac2_2 = gteDQB + gteDQA * quotient
+WS_(sub         r9, r9, r9, lsr #2 ) @ the quotient of v2 is not needed after this
+WS_(smlal       r2, r1, r10, r9      )
     strd        r10,r11, [r0, #4*9]  @ gteIR|12 v2
     mov         r2, r2, lsr #16
     mov         r3, r3, lsr #16
@@ -654,7 +679,7 @@ call_gteRTPT_sf1lm0:
 #endif // HAVE_ARMV5
 
 // only single copy of the stuff until eof
-#ifndef FLAGLESS
+#if !defined(FLAGLESS) && !defined(WS)
 #ifdef HAVE_ARMV5
 
 @ note: non-std calling convention used

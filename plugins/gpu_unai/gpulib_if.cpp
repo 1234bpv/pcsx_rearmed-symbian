@@ -736,12 +736,19 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         u32 driver_idx = (Blending_Mode | gpu_unai.Masking | Blending | (gpu_unai.PixelMSB>>3)) >> 1;
         PSD driver = gpuPixelSpanDrivers[driver_idx];
         gpuDrawLineF(packet, driver);
+        // Each segment of a strip goes to the GL rasterizer on its own: after the loop
+        // the buffer holds only the last one.
+        if (glrEnabled && glrPrim && glrEnabled())
+          glr_send(cmd);
+        glr_sent = 1;
 
         while(1)
         {
           gpu_unai.PacketBuffer.U4[1] = gpu_unai.PacketBuffer.U4[2];
           gpu_unai.PacketBuffer.U4[2] = *list_position++;
           gpuDrawLineF(packet, driver);
+          if (glrEnabled && glrPrim && glrEnabled())
+            glr_send(cmd);
           gput_sum(cpu_cycles_sum, cpu_cycles, gput_line(0));
 
           num_vertexes++;
@@ -779,6 +786,9 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         driver_idx |= (1 << 5);
         PSD driver = gpuPixelSpanDrivers[driver_idx];
         gpuDrawLineG(packet, driver);
+        if (glrEnabled && glrPrim && glrEnabled())
+          glr_send(cmd);
+        glr_sent = 1;
 
         while(1)
         {
@@ -787,6 +797,8 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
           gpu_unai.PacketBuffer.U4[2] = *list_position++;
           gpu_unai.PacketBuffer.U4[3] = *list_position++;
           gpuDrawLineG(packet, driver);
+          if (glrEnabled && glrPrim && glrEnabled())
+            glr_send(cmd);
           gput_sum(cpu_cycles_sum, cpu_cycles, gput_line(0));
 
           num_vertexes++;

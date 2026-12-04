@@ -671,6 +671,9 @@ int do_vram_copy_pre(struct psx_gpu *gpu, const uint32_t *params, int *cpu_cycle
   return 1;
 }
 
+/* The GL rasteriser keeps VRAM on the GPU and repeats the copy there (Symbian port). */
+void glrVramCopy(int sx, int sy, int dx, int dy, int w, int h) __attribute__((weak));
+
 int do_vram_copy(uint16_t *vram, const uint32_t *ex_regs, const uint32_t *params)
 {
   const uint32_t sx =  LE32TOH(params[1]) & 0x3FF;
@@ -684,6 +687,8 @@ int do_vram_copy(uint16_t *vram, const uint32_t *ex_regs, const uint32_t *params
   uint32_t x, y;
 
   renderer_flush_queues();
+  if (glrVramCopy)
+    glrVramCopy(sx, sy, dx, dy, w, h);
 
   if (unlikely((sx < dx && dx < sx + w) || sx + w > 1024 || dx + w > 1024 || msb))
   {

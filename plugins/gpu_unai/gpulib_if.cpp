@@ -394,7 +394,7 @@ extern const unsigned char cmd_lengths[256];
 // Field order mirrors enum TGlrState in glrender.cpp.
 static void glr_send(u32 cmd)
 {
-  int st[12];
+  int st[13];
   st[0] = gpu_unai.DrawingOffset[0];
   st[1] = gpu_unai.DrawingOffset[1];
   st[2] = gpu_unai.DrawingArea[0];
@@ -409,6 +409,7 @@ static void glr_send(u32 cmd)
   // are embedded by the rasterizer into the unpacked page itself.
   st[10] = gpu_unai.TextureWindow[2];
   st[11] = gpu_unai.TextureWindow[3];
+  st[12] = (gpu_unai.Masking ? 1 : 0) | (gpu_unai.PixelMSB ? 2 : 0);
   glrPrim(cmd, (const unsigned *)&gpu_unai.PacketBuffer, st);
 }
 

@@ -35,11 +35,14 @@
 #include "gpu_fixedpoint.h"
 
 // Inner loop driver instantiation file
+// With the software pass off (a GL rasteriser draws the scene) a polygon is skipped whole: the
+// setup and edge walk had no use either, 2.3 ms a frame of Gran Turismo's race on the 701.
+// Cycles are counted outside the draw call, so the guest's timing does not change.
 #ifdef UNAI_DRAWSTATS
 // The probe skips the whole polygon so the command list can be priced alone.
-#define UNAI_POLY_PROBE if (unai_spanOff < 2)
+#define UNAI_POLY_PROBE if (unai_spanOff < 2 && !gpu_unai_sw_off)
 #else
-#define UNAI_POLY_PROBE
+#define UNAI_POLY_PROBE if (!gpu_unai_sw_off)
 #endif
 #include "gpu_inner.h"
 

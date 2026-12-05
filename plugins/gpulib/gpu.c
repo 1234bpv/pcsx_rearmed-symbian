@@ -594,6 +594,9 @@ static int do_vram_io(struct psx_gpu *gpu, uint32_t *data, int count, int is_rea
 // these paths occur less than once per frame, so they cost nothing.
 unsigned int gpulib_vram_stats[6];
 
+/* The GL rasteriser keeps what it draws on the GPU; it is told before VRAM is read (Symbian port). */
+void glrVramRead(int x, int y, int w, int h) __attribute__((weak));
+
 static noinline void start_vram_transfer(struct psx_gpu *gpu, uint32_t pos_word,
   uint32_t size_word, int is_read)
 {
@@ -614,6 +617,8 @@ static noinline void start_vram_transfer(struct psx_gpu *gpu, uint32_t pos_word,
   //sync_renderer(gpu);
 
   if (is_read) {
+    if (glrVramRead)
+      glrVramRead(gpu->dma.x, gpu->dma.y, gpu->dma.w, gpu->dma.h);
     const uint16_t *mem = VRAM_MEM_XY(gpu->vram, gpu->dma.x, gpu->dma.y);
     gpu->status |= PSX_GPU_STATUS_IMG;
     // XXX: wrong for width 1

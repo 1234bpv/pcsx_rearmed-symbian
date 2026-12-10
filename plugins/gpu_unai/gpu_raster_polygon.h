@@ -227,6 +227,8 @@ static bool polyUseTriangle(const PolyVertex *vbuf, int tri_num, const PolyVerte
 /*----------------------------------------------------------------------
 gpuDrawPolyF - Flat-shaded, untextured poly
 ----------------------------------------------------------------------*/
+extern int unai_checker, unai_checker_phase;
+
 void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad,
 	PolyType ptype = POLYTYPE_F)
 {
@@ -383,10 +385,11 @@ void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 				if (xa >= xb) continue;
 				if ((xmin - xa) > 0) xa = xmin;
 				if (xb > xmax) xb = xmax;
+				if (unai_checker && ((xa + ya + unai_checker_phase) & 1)) xa++;
 				if ((xb - xa) > 0) {
 					PRIMSTAT_SPAN(xb - xa);
 					if (!gpu_unai_sw_off)
-						gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa), ya);
+						gpuPolySpanDriver(gpu_unai, PixelBase + xa, unai_checker ? (u32)((xb - xa + 1) >> 1) : (u32)(xb - xa), ya);
 				}
 			}
 		}
@@ -482,6 +485,7 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 		// Set u,v increments for inner driver
 		gpu_unai.inn.u_inc = du4;
 		gpu_unai.inn.v_inc = dv4;
+		if (unai_checker) { gpu_unai.inn.u_inc = du4 * 2; gpu_unai.inn.v_inc = dv4 * 2; }
 
 		//senquack - TODO: why is it always going through 2 iterations when sometimes one would suffice here?
 		//			 (SAME ISSUE ELSEWHERE)
@@ -724,6 +728,7 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					v4 += dv4 * (xmin - xa);
 					xa = xmin;
 				}
+				if (unai_checker && ((xa + ya + unai_checker_phase) & 1)) { u4 += du4; v4 += dv4; xa++; }
 
 				// Set u,v coords for inner driver
 				gpu_unai.inn.u = u4;
@@ -733,7 +738,7 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 				if ((xb - xa) > 0) {
 					PRIMSTAT_SPAN(xb - xa);
 					if (!gpu_unai_sw_off)
-						gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa), ya);
+						gpuPolySpanDriver(gpu_unai, PixelBase + xa, unai_checker ? (u32)((xb - xa + 1) >> 1) : (u32)(xb - xa), ya);
 				}
 			}
 		}
@@ -827,7 +832,8 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 #endif
 #endif
 		// Setup packed Gouraud increment for inner driver
-		gpu_unai.inn.gInc = gpuPackGouraudColInc(dr4, dg4, db4);
+		gpu_unai.inn.gInc = unai_checker ? gpuPackGouraudColInc(dr4 * 2, dg4 * 2, db4 * 2)
+			: gpuPackGouraudColInc(dr4, dg4, db4);
 
 		for (s32 loop0 = 2; loop0; loop0--) {
 			if (loop0 == 2) {
@@ -1087,6 +1093,7 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 					b4 += (db4 * (xmin - xa));
 					xa = xmin;
 				}
+				if (unai_checker && ((xa + ya + unai_checker_phase) & 1)) { r4 += dr4; g4 += dg4; b4 += db4; xa++; }
 
 				// Setup packed Gouraud color for inner driver
 				gpu_unai.inn.gCol = gpuPackGouraudCol(r4, g4, b4);
@@ -1095,7 +1102,7 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 				if ((xb - xa) > 0) {
 					PRIMSTAT_SPAN(xb - xa);
 					if (!gpu_unai_sw_off)
-						gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa), ya);
+						gpuPolySpanDriver(gpu_unai, PixelBase + xa, unai_checker ? (u32)((xb - xa + 1) >> 1) : (u32)(xb - xa), ya);
 				}
 			}
 		}
@@ -1210,6 +1217,11 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 		gpu_unai.inn.u_inc = du4;
 		gpu_unai.inn.v_inc = dv4;
 		gpu_unai.inn.gInc = gpuPackGouraudColInc(dr4, dg4, db4);
+		if (unai_checker) {
+			gpu_unai.inn.u_inc = du4 * 2;
+			gpu_unai.inn.v_inc = dv4 * 2;
+			gpu_unai.inn.gInc = gpuPackGouraudColInc(dr4 * 2, dg4 * 2, db4 * 2);
+		}
 
 		for (s32 loop0 = 2; loop0; loop0--) {
 			if (loop0 == 2) {
@@ -1505,6 +1517,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					b4 += db4 * (xmin - xa);
 					xa = xmin;
 				}
+				if (unai_checker && ((xa + ya + unai_checker_phase) & 1)) { u4 += du4; v4 += dv4; r4 += dr4; g4 += dg4; b4 += db4; xa++; }
 
 				// Set packed Gouraud color and u,v coords for inner driver
 				gpu_unai.inn.u = u4;
@@ -1515,7 +1528,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 				if ((xb - xa) > 0) {
 					PRIMSTAT_SPAN(xb - xa);
 					if (!gpu_unai_sw_off)
-						gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa), ya);
+						gpuPolySpanDriver(gpu_unai, PixelBase + xa, unai_checker ? (u32)((xb - xa + 1) >> 1) : (u32)(xb - xa), ya);
 				}
 			}
 		}

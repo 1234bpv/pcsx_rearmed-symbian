@@ -35,6 +35,7 @@
 #define  CF_GOURAUD   ((CF>> 7)&1) // Gouraud shading
 #define  CF_MASKSET   ((CF>> 8)&1) // Mask bit set
 #define  CF_DITHER    ((CF>> 9)&1) // Dithering
+#define  CF_CHECKER   ((CF>>10)&1) // Checkerboard: every other pixel, the caller doubled the steps
 
 // Draw-shape counters and the two rasteriser cut-off probes. Both are opt-in at
 // build time (UNAI_DRAWSTATS): counting costs 1.2 s over a 73 s run, which is
@@ -43,6 +44,11 @@
 // calls, 5 sprite pixels, 6 tile calls, 7 tile pixels, 8 poly pixels blended,
 // 9 sprite pixels textured, 10 polygon primitives, 11 row-loop iterations.
 unsigned int unai_drawCnt[12];
+// Checkerboard rasterising of polygons (probe "checker"): each frame a polygon row draws only
+// the pixels with (x + y + phase) even; the phase turns every second display flip, so each of a
+// game's two buffers gets the other half next time it is drawn.
+int unai_checker;
+int unai_checker_phase;
 // 1 draws no span, 2 skips polygon setup as well, 3 stops before the row loop.
 int unai_spanOff;
 // Probe: forces every texel address to the base of the texture page, so a run
@@ -650,7 +656,7 @@ static noinline void gpuPolySpanFn(const gpu_unai_t &gpu_unai, le16_t *pDst, u32
 				else            { *pDst = u16_to_le16(uSrc);          }
 
 endpolynotextnogou:
-				pDst++;
+				pDst += 1 + CF_CHECKER;
 			} while(--count);
 		}
 		else
@@ -686,8 +692,8 @@ endpolynotextnogou:
 
 endpolynotextgou:
 				// Dither follows screen X even when mask-check skipped the pixel.
-				if (CF_DITHER) dv = (dv >> 8) | (dv << 24);
-				pDst++;
+				if (CF_DITHER) dv = CF_CHECKER ? ((dv >> 16) | (dv << 16)) : ((dv >> 8) | (dv << 24));
+				pDst += 1 + CF_CHECKER;
 				l_gCol += l_gInc;
 			}
 			while (--count);
@@ -786,7 +792,7 @@ endpolynotextgou:
 			if (CF_MASKSET) { *pDst = u16_to_le16(uSrc | 0x8000); }
 			else            { *pDst = u16_to_le16(uSrc);          }
 endpolytext:
-			pDst++;
+			pDst += 1 + CF_CHECKER;
 			l_u += l_u_inc;
 			l_v += l_v_inc;
 			if (CF_LIGHT && CF_GOURAUD) {
@@ -912,6 +918,17 @@ typedef void (*PP)(const gpu_unai_t &gpu_unai, le16_t *pDst, u32 count, s32 y);
 	TN,            TN,            TN,            TI((ub)|0xfb), TN,            TN,            TN,            TI((ub)|0xff)
 
 const PP gpuPolySpanDrivers[1024] = {
+	TIBLOCK(0<<8), TIBLOCK(1<<8), TIBLOCK(2<<8), TIBLOCK(3<<8)
+};
+
+// The same spans stepping two pixels, for checkerboard rasterising; C only, no assembler spans.
+#undef TI
+#undef TA
+#undef TA6
+#define TI(cf) gpuPolySpanFn<((cf)|0x400)>
+#define TA(cf) TI(cf)
+#define TA6(cf) TI(cf)
+const PP gpuPolySpanDriversChecker[1024] = {
 	TIBLOCK(0<<8), TIBLOCK(1<<8), TIBLOCK(2<<8), TIBLOCK(3<<8)
 };
 

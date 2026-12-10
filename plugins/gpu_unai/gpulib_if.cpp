@@ -427,6 +427,15 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
              cycles_sum_out, cycles_last, last_cmd);
   }
 
+  // Checkerboard phase: it turns every second change of the displayed area, so a game drawing
+  // into two buffers by turns gets the other half of each buffer the next time.
+  if (unai_checker) {
+    static int s_lastSrc = -1, s_flips;
+    const int src = ((int)gpu.screen.src_x << 16) | (u16)gpu.screen.src_y;
+    if (src != s_lastSrc) { s_lastSrc = src; s_flips++; }
+    unai_checker_phase = (s_flips >> 1) & 1;
+  }
+
   for (; list < list_end; list += 1 + len)
   {
     cmd = le32_to_u32(*list) >> 24;
@@ -467,7 +476,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
       case 0x23: {          // Monochrome 3-pt poly
         u32 driver_idx = Blending_Mode |
           gpu_unai.Masking | Blending | gpu_unai.PixelMSB;
-        PP driver = gpuPolySpanDrivers[driver_idx];
+        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
@@ -494,7 +503,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
             driver_idx |= Lighting;
         }
 
-        PP driver = gpuPolySpanDrivers[driver_idx];
+        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
@@ -508,7 +517,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
       case 0x2B: {          // Monochrome 4-pt poly
         u32 driver_idx = Blending_Mode |
           gpu_unai.Masking | Blending | gpu_unai.PixelMSB;
-        PP driver = gpuPolySpanDrivers[driver_idx];
+        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
@@ -554,7 +563,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
             driver_idx |= Lighting;
         }
 
-        PP driver = gpuPolySpanDrivers[driver_idx];
+        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
@@ -581,7 +590,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         }
         u32 driver_idx = dithering | Blending_Mode |
           gpu_unai.Masking | Blending | gouraud | gpu_unai.PixelMSB;
-        PP driver = gpuPolySpanDrivers[driver_idx];
+        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
         if (gouraud)
             {
 #ifdef UNAI_DRAWSTATS
@@ -618,7 +627,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         }
         u32 driver_idx = dithering | Blending_Mode | gpu_unai.TEXT_MODE |
           gpu_unai.Masking | Blending | gouraud | lighting | gpu_unai.PixelMSB;
-        PP driver = gpuPolySpanDrivers[driver_idx];
+        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
         if (gouraud)
             {
 #ifdef UNAI_DRAWSTATS
@@ -650,7 +659,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         }
         u32 driver_idx = dithering | Blending_Mode |
           gpu_unai.Masking | Blending | gouraud | gpu_unai.PixelMSB;
-        PP driver = gpuPolySpanDrivers[driver_idx];
+        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
         if (gouraud)
             {
 #ifdef UNAI_DRAWSTATS
@@ -705,7 +714,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         }
         u32 driver_idx = dithering | Blending_Mode | gpu_unai.TEXT_MODE |
           gpu_unai.Masking | Blending | gouraud | lighting | gpu_unai.PixelMSB;
-        PP driver = gpuPolySpanDrivers[driver_idx];
+        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
         if (gouraud)
             {
 #ifdef UNAI_DRAWSTATS

@@ -49,6 +49,10 @@ unsigned int unai_drawCnt[12];
 // every second display flip, so each of a game's two buffers gets the other half next time.
 int unai_checker;
 int unai_checker_phase;
+// For the frontend's reconstruction: the displayed area the phase logic last saw (x << 16 | y)
+// and the phase the buffer shown since then was drawn with.
+int unai_checker_src = -1;
+int unai_checker_shown;
 // 1 draws no span, 2 skips polygon setup as well, 3 stops before the row loop.
 int unai_spanOff;
 // Probe: forces every texel address to the base of the texture page, so a run

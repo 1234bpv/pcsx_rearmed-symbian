@@ -184,6 +184,17 @@ void gpuClearImage(PtrUnion packet)
 		le32_t* pixel = (le32_t*)gpu_unai.vram + ((FRAME_OFFSET(x0, y0))>>1);
 		u32 _rgb = GPU_RGB16(le32_to_u32(packet.U4[0]));
 		le32_t rgb = u32_to_le32(_rgb | (_rgb << 16));
+		// Row checkerboard: the fill clears only this phase's rows, so the others keep the frame before.
+		// Not a clear of all of VRAM or more than a frame high (boot, mode changes): done once, its
+		// skipped half stayed as stale lines at the top of Crash Bandicoot's intro.
+		if (unai_checker == 2 && w0 < FRAME_WIDTH && h0 <= 256) {
+			for (s32 y = 0; y < h0; y++) {
+				if ((y0 + y + unai_checker_phase) & 1) continue;
+				le32_t *row = pixel + y * (FRAME_WIDTH >> 1);
+				for (s32 x = 0; x < (w0 >> 1); x++) row[x] = rgb;
+			}
+			return;
+		}
 #ifdef GPU_UNAI_ARM_ASM
 		gpu_fill_asm(pixel, le32_to_u32(rgb), w0, h0);
 		return;

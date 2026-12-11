@@ -74,6 +74,18 @@ void gpuDrawS(PtrUnion packet, const PS gpuSpriteDriver, s32 *w_out, s32 *h_out)
 	gpu_unai.inn.v = v0;
 	gpu_unai.inn.y0 = y0;
 	gpu_unai.inn.y1 = y1;
+	// Row checkerboard: only the rows of this phase, one call a row, so the assembler drivers
+	// skip them as well; the other rows keep what the buffer held, as polygons do.
+	if (unai_checker == 2 && !gpu_unai_sw_off) {
+		for (s32 y = y0; y < y1; y++) {
+			if ((y + unai_checker_phase) & 1) continue;
+			gpu_unai.inn.v = v0 + (y - y0);
+			gpu_unai.inn.y0 = y;
+			gpu_unai.inn.y1 = y + 1;
+			gpuSpriteDriver(Pixel + (y - y0) * FRAME_WIDTH, x1, (u8 *)gpu_unai.inn.TBA, gpu_unai.inn);
+		}
+		return;
+	}
 	if (!gpu_unai_sw_off)
 		gpuSpriteDriver(Pixel, x1, (u8 *)gpu_unai.inn.TBA, gpu_unai.inn);
 }
@@ -112,6 +124,15 @@ void gpuDrawT(PtrUnion packet, const PT gpuTileDriver, s32 *w_out, s32 *h_out)
 
 	gpu_unai.inn.y0 = y0;
 	gpu_unai.inn.y1 = y1;
+	if (unai_checker == 2 && !gpu_unai_sw_off) {
+		for (s32 y = y0; y < y1; y++) {
+			if ((y + unai_checker_phase) & 1) continue;
+			gpu_unai.inn.y0 = y;
+			gpu_unai.inn.y1 = y + 1;
+			gpuTileDriver(Pixel + (y - y0) * FRAME_WIDTH, Data, x1, gpu_unai.inn);
+		}
+		return;
+	}
 	if (!gpu_unai_sw_off)
 		gpuTileDriver(Pixel, Data, x1, gpu_unai.inn);
 }

@@ -476,7 +476,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
       case 0x23: {          // Monochrome 3-pt poly
         u32 driver_idx = Blending_Mode |
           gpu_unai.Masking | Blending | gpu_unai.PixelMSB;
-        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
+        PP driver = (unai_checker == 1 ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
@@ -503,7 +503,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
             driver_idx |= Lighting;
         }
 
-        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
+        PP driver = (unai_checker == 1 ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
@@ -517,7 +517,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
       case 0x2B: {          // Monochrome 4-pt poly
         u32 driver_idx = Blending_Mode |
           gpu_unai.Masking | Blending | gpu_unai.PixelMSB;
-        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
+        PP driver = (unai_checker == 1 ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
@@ -563,7 +563,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
             driver_idx |= Lighting;
         }
 
-        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
+        PP driver = (unai_checker == 1 ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
@@ -590,7 +590,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         }
         u32 driver_idx = dithering | Blending_Mode |
           gpu_unai.Masking | Blending | gouraud | gpu_unai.PixelMSB;
-        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
+        PP driver = (unai_checker == 1 ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
         if (gouraud)
             {
 #ifdef UNAI_DRAWSTATS
@@ -627,7 +627,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         }
         u32 driver_idx = dithering | Blending_Mode | gpu_unai.TEXT_MODE |
           gpu_unai.Masking | Blending | gouraud | lighting | gpu_unai.PixelMSB;
-        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
+        PP driver = (unai_checker == 1 ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
         if (gouraud)
             {
 #ifdef UNAI_DRAWSTATS
@@ -659,7 +659,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         }
         u32 driver_idx = dithering | Blending_Mode |
           gpu_unai.Masking | Blending | gouraud | gpu_unai.PixelMSB;
-        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
+        PP driver = (unai_checker == 1 ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
         if (gouraud)
             {
 #ifdef UNAI_DRAWSTATS
@@ -714,7 +714,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         }
         u32 driver_idx = dithering | Blending_Mode | gpu_unai.TEXT_MODE |
           gpu_unai.Masking | Blending | gouraud | lighting | gpu_unai.PixelMSB;
-        PP driver = (unai_checker ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
+        PP driver = (unai_checker == 1 ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver_idx];
         if (gouraud)
             {
 #ifdef UNAI_DRAWSTATS

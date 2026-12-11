@@ -44,9 +44,9 @@
 // calls, 5 sprite pixels, 6 tile calls, 7 tile pixels, 8 poly pixels blended,
 // 9 sprite pixels textured, 10 polygon primitives, 11 row-loop iterations.
 unsigned int unai_drawCnt[12];
-// Checkerboard rasterising of polygons (probe "checker"): each frame a polygon row draws only
-// the pixels with (x + y + phase) even; the phase turns every second display flip, so each of a
-// game's two buffers gets the other half next time it is drawn.
+// Checkerboard rasterising of polygons: 1 (probe "checker") draws only the pixels with
+// (x + y + phase) even, 2 (probe "checkrow") only the rows with (y + phase) even. The phase turns
+// every second display flip, so each of a game's two buffers gets the other half next time.
 int unai_checker;
 int unai_checker_phase;
 // 1 draws no span, 2 skips polygon setup as well, 3 stops before the row loop.

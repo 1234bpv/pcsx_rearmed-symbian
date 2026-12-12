@@ -4080,6 +4080,7 @@ static void storelr_assemble(struct compile_state *st, int i,
   const struct regstat *i_regs, int ccadj_)
 {
   int addr = cinfo[i].addr;
+  int a; // addr, or a fastpath override
   int s,tl;
   int offset;
   void *jaddr=0;
@@ -4102,10 +4103,9 @@ static void storelr_assemble(struct compile_state *st, int i,
   assert(tl>=0);
   assert(addr >= 0);
   reglist |= 1u << addr;
+  a = addr;
   if(!c) {
-    emit_cmpimm(addr, RAM_SIZE);
-    jaddr=out;
-    emit_jno(0);
+    jaddr = emit_fastpath_cmp_jump(st, i, i_regs, addr, &offset_reg, &a, ccadj_);
   }
   else
   {
@@ -4113,26 +4113,26 @@ static void storelr_assemble(struct compile_state *st, int i,
       jaddr=out;
       emit_jmp(0);
     }
+    if (ram_offset)
+      offset_reg = get_ro_reg(i_regs, 0);
   }
-  if (ram_offset)
-    offset_reg = get_ro_reg(i_regs, 0);
 
-  emit_testimm(addr,2);
+  emit_testimm(a,2);
   case23=out;
   emit_jne(0);
-  emit_testimm(addr,1);
+  emit_testimm(a,1);
   case1=out;
   emit_jne(0);
   // 0
   if (dops[i].opcode == 0x2A) { // SWL
     // Write msb into least significant byte
     if (dops[i].rs2) emit_rorimm(tl, 24, tl);
-    do_store_byte(addr, tl, offset_reg);
+    do_store_byte(a, tl, offset_reg);
     if (dops[i].rs2) emit_rorimm(tl, 8, tl);
   }
   else if (dops[i].opcode == 0x2E) { // SWR
     // Write entire word
-    do_store_word(addr, 0, tl, offset_reg, 1);
+    do_store_word(a, 0, tl, offset_reg, 1);
   }
   done0 = out;
   emit_jmp(0);
@@ -4141,50 +4141,50 @@ static void storelr_assemble(struct compile_state *st, int i,
   if (dops[i].opcode == 0x2A) { // SWL
     // Write two msb into two least significant bytes
     if (dops[i].rs2) emit_rorimm(tl, 16, tl);
-    do_store_hword(addr, -1, tl, offset_reg, 1);
+    do_store_hword(a, -1, tl, offset_reg, 1);
     if (dops[i].rs2) emit_rorimm(tl, 16, tl);
   }
   else if (dops[i].opcode == 0x2E) { // SWR
     // Write 3 lsb into three most significant bytes
-    do_store_byte(addr, tl, offset_reg);
+    do_store_byte(a, tl, offset_reg);
     if (dops[i].rs2) emit_rorimm(tl, 8, tl);
-    do_store_hword(addr, 1, tl, offset_reg, 1);
+    do_store_hword(a, 1, tl, offset_reg, 1);
     if (dops[i].rs2) emit_rorimm(tl, 24, tl);
   }
   done1=out;
   emit_jmp(0);
   // 2,3
   set_jump_target(case23, out);
-  emit_testimm(addr,1);
+  emit_testimm(a,1);
   case3 = out;
   emit_jne(0);
   // 2
   if (dops[i].opcode==0x2A) { // SWL
     // Write 3 msb into three least significant bytes
     if (dops[i].rs2) emit_rorimm(tl, 8, tl);
-    do_store_hword(addr, -2, tl, offset_reg, 1);
+    do_store_hword(a, -2, tl, offset_reg, 1);
     if (dops[i].rs2) emit_rorimm(tl, 16, tl);
-    do_store_byte(addr, tl, offset_reg);
+    do_store_byte(a, tl, offset_reg);
     if (dops[i].rs2) emit_rorimm(tl, 8, tl);
   }
   else if (dops[i].opcode == 0x2E) { // SWR
     // Write two lsb into two most significant bytes
-    do_store_hword(addr, 0, tl, offset_reg, 1);
+    do_store_hword(a, 0, tl, offset_reg, 1);
   }
   done2 = out;
   emit_jmp(0);
   // 3
   set_jump_target(case3, out);
   if (dops[i].opcode == 0x2A) { // SWL
-    do_store_word(addr, -3, tl, offset_reg, 1);
+    do_store_word(a, -3, tl, offset_reg, 1);
   }
   else if (dops[i].opcode == 0x2E) { // SWR
-    do_store_byte(addr, tl, offset_reg);
+    do_store_byte(a, tl, offset_reg);
   }
   set_jump_target(done0, out);
   set_jump_target(done1, out);
   set_jump_target(done2, out);
-  if (offset_reg == HOST_TEMPREG)
+  if (offset_reg == HOST_TEMPREG || a == HOST_TEMPREG)
     host_tempreg_release();
   if (!c || !ram80x_io)
     add_stub_r(STORELR_STUB,jaddr,out,i,addr,i_regs,ccadj_,reglist);

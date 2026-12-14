@@ -1753,23 +1753,24 @@ static void do_read_slow(struct compile_state *st, int i, const struct regstat *
   }
 }
 
-// The way to access memory at a known address: returns the base register
+// The way to access memory at a known address: returns the base register, which is ra or tmp
 static int emit_known_address(enum stub_type type, u_int addr, uintptr_t host_addr,
-  int ra, int *offset)
+  int ra, int tmp, int *offset)
 {
   *offset = 0;
   if (!is_fp_scratch(addr)) {
-    if (addr != host_addr)
-      emit_movimm_from(addr, ra, host_addr, ra);
-    return ra;
+    if (addr == host_addr)
+      return ra;
+    emit_movimm_from(addr, ra, host_addr, tmp);
+    return tmp;
   }
   assert(host_addr == (uintptr_t)&dynarec_local + (addr & 0xfff));
   *offset = addr & 0xfff;
   if ((type == LOADB_STUB || type == LOADH_STUB || type == LOADHU_STUB
        || type == STOREH_STUB) && *offset > 255) {
-    emit_addimm(FP, *offset & 0xf00, ra);
+    emit_addimm(FP, *offset & 0xf00, tmp);
     *offset &= 0xff;
-    return ra;
+    return tmp;
   }
   return FP;
 }
@@ -1790,8 +1791,10 @@ static void inline_readstub(enum stub_type type, int i, u_int addr,
   if (handler == NULL) {
     if(rt<0||dops[i].rt1==0)
       return;
+    // ra may be a live guest reg (ROM pointer, see resolve_const_io()),
+    // so the address goes to rt instead
     int base, offset;
-    base = emit_known_address(type, addr, host_addr, ra, &offset);
+    base = emit_known_address(type, addr, host_addr, ra, rt, &offset);
     switch(type) {
       case LOADB_STUB:  emit_movsbl_indexed(offset,base,rt); break;
       case LOADBU_STUB: emit_movzbl_indexed(offset,base,rt); break;
@@ -1990,13 +1993,15 @@ static void inline_writestub(enum stub_type type, int i, u_int addr,
   void *handler = get_direct_memhandler(mem_wtab, addr, type, &host_addr);
   if (handler == NULL) {
     int base, offset;
-    base = emit_known_address(type, addr, host_addr, ra, &offset);
+    host_tempreg_acquire();
+    base = emit_known_address(type, addr, host_addr, ra, HOST_TEMPREG, &offset);
     switch(type) {
       case STOREB_STUB: emit_writebyte_indexed(rt,offset,base); break;
       case STOREH_STUB: emit_writehword_indexed(rt,offset,base); break;
       case STOREW_STUB: emit_writeword_indexed(rt,offset,base); break;
       default:          assert(0);
     }
+    host_tempreg_release();
     return;
   }
 

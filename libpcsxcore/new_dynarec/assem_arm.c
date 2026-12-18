@@ -2070,10 +2070,7 @@ static void c2op_call_MACtoIR(int lm, int need_flags, enum MACtoIRflagMode fmode
 static void c2op_call_rgb_func(void *func,int lm,int need_ir,int need_flags)
 {
   emit_far_call(func);
-  // func is C code and trashes r0. Pointer must be restored UNCONDITIONALLY:
-  // gteMACtoRGB below is always called, not just in this branch, and without this
-  // it receives the return value of func in r0. When neither flags nor IR are needed,
-  // this resulted in r0=0xa0 (the offset from zero base itself) and a crash on the very first ldr.
+  // func is C code and trashes r0
   emit_addimm(FP, (char *)&psxRegs.CP2D.r[0] - (char *)&dynarec_local, 0);
   if (need_flags || need_ir)
     c2op_call_MACtoIR(lm, need_flags, fm_load);

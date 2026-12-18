@@ -429,16 +429,24 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
 
   // Checkerboard phase: it turns every second change of the displayed area, so a game drawing
   // into two buffers by turns gets the other half of each buffer the next time.
-  if (unai_checker) {
+  if (unai_checker_req) {
     static int s_flips;
+    static u32 s_flipFrame;
+    const u32 now = gpu.state.frame_count ? *gpu.state.frame_count : 0;
     const int src = ((int)gpu.screen.src_x << 16) | (u16)gpu.screen.src_y;
     if (src != unai_checker_src) {
       unai_checker_src = src;
       // The buffer now shown was drawn with the phase in force until this flip.
       unai_checker_shown = unai_checker_phase;
       s_flips++;
+      s_flipFrame = now;
     }
     unai_checker_phase = (s_flips >> 1) & 1;
+    // A game drawing into one buffer, or a menu redrawn in place, never turns the phase: its skipped
+    // rows would stay undrawn, so it gets the full raster until it flips again.
+    unai_checker = (now - s_flipFrame <= 8) ? unai_checker_req : 0;
+  } else {
+    unai_checker = 0;
   }
 
   for (; list < list_end; list += 1 + len)

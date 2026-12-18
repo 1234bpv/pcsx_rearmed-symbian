@@ -48,6 +48,9 @@ unsigned int unai_drawCnt[12];
 // (x + y + phase) even, 2 (probe "checkrow") only the rows with (y + phase) even. The phase turns
 // every second display flip, so each of a game's two buffers gets the other half next time.
 int unai_checker;
+// What the frontend asked for; unai_checker is what is in force (gpulib_if.cpp turns it off while the
+// game does not turn buffers, or the skipped rows would never be drawn).
+int unai_checker_req;
 int unai_checker_phase;
 // For the frontend's reconstruction: the displayed area the phase logic last saw (x << 16 | y)
 // and the phase the buffer shown since then was drawn with.

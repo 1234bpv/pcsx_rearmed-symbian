@@ -5471,12 +5471,12 @@ static void load_consts(struct compile_state *st, signed char pre[],
   if(i==0||dops[i].bt)
     regs[i].loadedconst=0;
   else {
-    u_int loaded = regs[i-1].isconst & regs[i-1].loadedconst;
+    u_int loaded = regs[i-1].isconst & regs[i-1].loadedconst & regs[i].isconst;
     if (loaded)
       regs[i].loadedconst |= loaded & regmap_same(pre, regmap)
         & regmap_same(regmap, regs[i-1].regmap) & ~regmap_free(regmap);
     if (dops[i-1].may_except) { // see get_final_value()
-      for_each_hr(hr, m, regs[i].loadedconst & regs[i].isconst & ALL_REGS) {
+      for_each_hr(hr, m, regs[i].loadedconst & ALL_REGS) {
         if (constmap[i-1][hr] != constmap[i][hr])
           regs[i].loadedconst &= ~(1u << hr);
       }

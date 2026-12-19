@@ -7978,6 +7978,7 @@ static noinline NO_IVOPTS void pass1a_disassemble(struct compile_state *st, u_in
     }
     if (force_j_to_interpreter) {
       force_intcall(j);
+      ds_next = 0;
       done = 2;
       i = j; // don't compile the problematic branch/load/etc
     }

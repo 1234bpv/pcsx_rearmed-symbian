@@ -363,6 +363,12 @@ static struct compile_info
 // Bench-only counters read by src/symbian/stage1.cpp (event s2dyn).
 extern unsigned int ndrc_symbian_fastcount(void);
 unsigned int g_s2_rc_ticks, g_s2_rc_blocks, g_s2_rc_fail;          // new_recompile_block
+// One publication per completed block, including the ones built by LoadState.
+// The sampling thread captures only the publication count. Resolve PCs on the
+// host against that prefix, since the same TC address may later be reused.
+unsigned int g_s2_jit[32768][4], g_s2_jit_lost;
+volatile unsigned int g_s2_jit_n;
+int g_s2_jit_enabled;
 // Per-pass ticks (index = pass number 1..9), guest instructions in compiled blocks
 // (slen, delay slots included) and blocks whose start address was compiled before.
 unsigned int g_s2_rc_pass[10], g_s2_rc_slen, g_s2_rc_repeat, g_s2_rc_uniq;
@@ -9744,6 +9750,21 @@ static void block_info_finish(const struct compile_state *st,
   block->copy = copy;
   block->tc_offs = beginning - ndrc->translation_cache;
   block->tc_len = end - beginning;
+#ifdef PS1_STAGE2_PROFILE
+  if (g_s2_jit_enabled) {
+    unsigned int n = g_s2_jit_n;
+    if (n < sizeof(g_s2_jit) / sizeof(g_s2_jit[0])) {
+      g_s2_jit[n][0] = block->tc_offs;
+      g_s2_jit[n][1] = block->tc_len;
+      g_s2_jit[n][2] = block->start;
+      g_s2_jit[n][3] = block->len;
+      __asm__ volatile("" ::: "memory");
+      g_s2_jit_n = n + 1;
+    }
+    else
+      g_s2_jit_lost++;
+  }
+#endif
 
   jump_outs = get_jump_outs(block);
   for (i = j = 0; i < st->linkcount; i++)

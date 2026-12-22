@@ -78,6 +78,37 @@ extern void mix_cd(int *SSumLR, const unsigned int *src, unsigned short *cd_copy
   int count, int l_gains, int r_gains);
 #endif
 
+// The ring is empty: the same value till the end.
+static void mix_cd_value(int *SSumLR, int *RVB, int ns_to, int cursor, uint32_t v,
+  int vll, int vrl, int vlr, int vrr)
+{
+ int l1 = (short)v, r1 = (short)(v >> 16);
+ int l = (l1 * vll + r1 * vrl) >> 15;
+ int r = (r1 * vrr + l1 * vlr) >> 15;
+ int i;
+
+ ssat32_to_16(l);
+ ssat32_to_16(r);
+ if ((l | r) && (spu.spuCtrl & CTRL_CD))
+  for (i = 0; i < ns_to; i++)
+   {
+    SSumLR[i * 2] += l;
+    SSumLR[i * 2 + 1] += r;
+   }
+ if ((l | r) && (spu.spuCtrl & CTRL_CDREVERB))
+  for (i = 0; i < ns_to; i++)
+   {
+    RVB[i * 2] += l;
+    RVB[i * 2 + 1] += r;
+   }
+ for (; ns_to > 0; ns_to--)
+  {
+   spu.spuMem[cursor] = HTOLE16(v);
+   spu.spuMem[cursor + 0x400/2] = HTOLE16(v >> 16);
+   cursor = (cursor + 1) & 0x1ff;
+  }
+}
+
 // Play from the ring of XA or CDDA, an empty one repeats the last value.
 static noinline void mix_cd_ring(int *SSumLR, int *RVB, int ns_to, int cursor,
   unsigned int **ring_play, const unsigned int *feed,
@@ -120,7 +151,12 @@ static noinline void mix_cd_ring(int *SSumLR, int *RVB, int ns_to, int cursor,
       }
     }
 #endif
-   if (play != feed) v = *play++;
+   if (play == feed && play != end)
+    {
+     mix_cd_value(SSumLR, RVB, ns_to, cursor, v, vll, vrl, vlr, vrr);
+     break;
+    }
+   v = *play++;
    if (play == end) play = start;
 
    l1 = (short)v, r1 = (short)(v >> 16);

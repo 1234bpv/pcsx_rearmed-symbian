@@ -58,9 +58,11 @@ void sprite_driver_8bpp_l1_st1_asm(void *pPixel, const u8 *pTxt_base,
 void clut16_light_asm(u32 *entries, const void *clut, u32 bgr0888);
 void poly_4bp_rows_std_asm(void *rows);
 void poly_4bp_rows_st0_asm(void *rows);
+void poly_4bp_rows_st1_asm(void *rows);
 void poly_8bp_rows_std_asm(void *rows);
 void poly_4bp_g_rows_std_asm(void *rows);
 void poly_4bp_g_rows_st0_asm(void *rows);
+void poly_4bp_g_rows_st1_asm(void *rows);
 void poly_8bp_g_rows_std_asm(void *rows);
 void poly_utx_g_rows_std_asm(void *rows);
 void poly_utx_rows_std_asm(void *rows);

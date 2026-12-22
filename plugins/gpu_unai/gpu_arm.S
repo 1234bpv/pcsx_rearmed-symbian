@@ -116,6 +116,31 @@
     orr     \p0, \t0, \p0
 .endm
 
+@ one pixel without a mask register; msb of input p0 is assumed to be set
+.macro semitrans1 p0 p1 t
+    bic     \p0, \p0, #0x8000
+    bic     \p1, \p1, #0x8000
+    add     \t,  \p0, \p1
+    eor     \p0, \p0, \p1
+    mov     \p1, #0x0420
+    orr     \p1, \p1, #0x0001
+    and     \p0, \p0, \p1           @ low_bits
+    sub     \p0, \t,  \p0
+    and     \p0, \p0, \p1, lsl #5   @ carries
+    sub     \t,  \t,  \p0           @ modulo
+    sub     \p0, \p0, \p0, lsr #5    @ clamp
+    orr     \p0, \t,  \p0
+    orr     \p0, \p0, #0x8000
+.endm
+
+.macro semitrans_ mode p0 p1 t
+.if \mode == 0
+    semitrans0 \p0, \p1, \t
+.else
+    semitrans1 \p0, \p1, \t
+.endif
+.endm
+
 
 @ in: r0=dst, r2=pal, r12=0x1e
 @ trashes r6-r8,lr,flags
@@ -1492,7 +1517,7 @@ FUNCTION(clut16_light_asm): @ (u32 *entries, const u16 *clut, u32 bgr0888)
     ldmfd   sp!, {r0,r4-r11,pc}
 .endm
 
-@ semit: -1 off, 0 - mode 0
+@ semit: -1 off, 0 - mode 0, 1 - mode 1
 .macro poly_4bpp_rows_asm_m name semit
 FUNCTION(\name): @ (struct *rows)
     .cfi_startproc
@@ -1529,7 +1554,7 @@ FUNCTION(\name): @ (struct *rows)
     beq     3f
     ldrhmi  lr, [r0]
     bpl     2f
-    semitrans0 r12, lr, r8
+    semitrans_ \semit, r12, lr, r8
 2:
     strh    r12,[r0]
 3:
@@ -1558,7 +1583,7 @@ FUNCTION(\name): @ (struct *rows)
     beq     3f
     bpl     2f
     ldrh    lr, [r0]
-    semitrans0 r12, lr, r9
+    semitrans_ \semit, r12, lr, r9
     and     lr, r7, r6, lsr #(24-10)
     and     r9, r4, r6, lsl #10
 2:
@@ -1573,6 +1598,7 @@ FUNCTION(\name): @ (struct *rows)
 
 poly_4bpp_rows_asm_m poly_4bp_rows_std_asm, -1
 poly_4bpp_rows_asm_m poly_4bp_rows_st0_asm,  0
+poly_4bpp_rows_asm_m poly_4bp_rows_st1_asm,  1
 
 @ entry: 0 not lit yet, 1 transparent, else colour | 0x10000
 FUNCTION(poly_8bp_rows_std_asm): @ (struct *rows)
@@ -1794,7 +1820,7 @@ FUNCTION(poly_8bp_rows_std_asm): @ (struct *rows)
 .if \semit >= 0
     ldrhmi  r11,[r0]
     bpl     2f
-    semitrans0 lr, r11, r12
+    semitrans_ \semit, lr, r11, r12
 2:
 .endif
     strh    lr, [r0]
@@ -1853,6 +1879,7 @@ FUNCTION(\name): @ (struct *rows)
 
 poly_g_rows_asm_m poly_4bp_g_rows_std_asm, 4, -1
 poly_g_rows_asm_m poly_4bp_g_rows_st0_asm, 4,  0
+poly_g_rows_asm_m poly_4bp_g_rows_st1_asm, 4,  1
 poly_g_rows_asm_m poly_8bp_g_rows_std_asm, 8, -1
 
 @ Untextured. Short spans are common, and the pairs take long to set up.

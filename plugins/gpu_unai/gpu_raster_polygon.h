@@ -257,12 +257,12 @@ static struct {
 typedef void (*PolyRowsFn)(void *);
 
 #ifndef PS1_NO_DIAG
-int unai_lit = 31;  // flat: 1 - 4bpp, 2 - lit 8bpp; Gouraud: 4 - 4bpp, 8 - 8bpp; 16 - untextured
+int unai_lit = 63;  // flat: 1 - 4bpp, 2 - lit 8bpp; Gouraud: 4 - 4bpp, 8 - 8bpp; 16 - untextured; 32 - 4bpp blend 1
 #else
-static const int unai_lit = 31;
+static const int unai_lit = 63;
 #endif
 
-static PolyRowsFn polyRows4(const le16_t *clut, u32 light, bool unlit, bool blend)
+static PolyRowsFn polyRows4(const le16_t *clut, u32 light, bool unlit, PolyRowsFn rows)
 {
 	const u32 *src = (const u32 *)clut;
 	u32 diff = polyLit4[unlit].light ^ light;
@@ -276,7 +276,7 @@ static PolyRowsFn polyRows4(const le16_t *clut, u32 light, bool unlit, bool blen
 	}
 	polyRows.entries = polyLit4[unlit].entries;
 	polyRows.mask &= ~7;  // u bits 0..2 select within a word
-	return blend ? poly_4bp_rows_st0_asm : poly_4bp_rows_std_asm;
+	return rows;
 }
 
 static PolyRowsFn polyRows8(const le16_t *clut, u32 light)
@@ -301,7 +301,7 @@ static PolyRowsFn polyRows8(const le16_t *clut, u32 light)
 
 // Gouraud light changes with every pixel; here the CLUT is only split into the
 //  factors of the multiplications: g << 16 | r and mask << 31 | visible << 16 | b.
-static PolyRowsFn polyRows4G(const le16_t *clut, bool blend)
+static PolyRowsFn polyRows4G(const le16_t *clut, PolyRowsFn rows)
 {
 	static struct {
 		u32 entries[32];
@@ -321,7 +321,7 @@ static PolyRowsFn polyRows4G(const le16_t *clut, bool blend)
 		}
 	}
 	polyRows.entries = split.entries;
-	return blend ? poly_4bp_g_rows_st0_asm : poly_4bp_g_rows_std_asm;
+	return rows;
 }
 
 // The row loop that draws the same as this span driver, or NULL.
@@ -344,15 +344,20 @@ static PolyRowsFn polyRowsFor(PP span)
 	polyRows.src = gpu_unai.inn.TBA;
 	polyRows.mask = gpu_unai.inn.mask_v00u;
 	if (unai_lit & 1) {
-		if (span == drv[0x21]) return polyRows4(clut, light, false, false);
-		if (span == drv[0x20]) return polyRows4(clut, neutral, true, false);
-		if (span == drv[0x23]) return polyRows4(clut, light, false, true);
-		if (span == drv[0x22]) return polyRows4(clut, neutral, true, true);
+		if (span == drv[0x21]) return polyRows4(clut, light, false, poly_4bp_rows_std_asm);
+		if (span == drv[0x20]) return polyRows4(clut, neutral, true, poly_4bp_rows_std_asm);
+		if (span == drv[0x23]) return polyRows4(clut, light, false, poly_4bp_rows_st0_asm);
+		if (span == drv[0x22]) return polyRows4(clut, neutral, true, poly_4bp_rows_st0_asm);
+	}
+	if (unai_lit & 32) {
+		if (span == drv[0x2b]) return polyRows4(clut, light, false, poly_4bp_rows_st1_asm);
+		if (span == drv[0x2a]) return polyRows4(clut, neutral, true, poly_4bp_rows_st1_asm);
+		if (span == drv[0xab]) return polyRows4G(clut, poly_4bp_g_rows_st1_asm);
 	}
 	if ((unai_lit & 2) && span == drv[0x41]) return polyRows8(clut, light);
 	if (unai_lit & 4) {
-		if (span == drv[0xa1]) return polyRows4G(clut, false);
-		if (span == drv[0xa3]) return polyRows4G(clut, true);
+		if (span == drv[0xa1]) return polyRows4G(clut, poly_4bp_g_rows_std_asm);
+		if (span == drv[0xa3]) return polyRows4G(clut, poly_4bp_g_rows_st0_asm);
 	}
 	if ((unai_lit & 8) && span == drv[0xc1]) {
 		polyRows.entries = (const u32 *)clut;

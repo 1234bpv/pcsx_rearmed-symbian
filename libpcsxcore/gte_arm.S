@@ -77,14 +77,14 @@
 @ prepare work reg for usatx (sat to 0..2^(bit-1))
 @ in: wr reg, bit to saturate to
 .macro usatx_prep wr bit
-#ifdef HAVE_ARMV6
+#ifndef HAVE_ARMV6
     mov      \wr, #(1<<(\bit-1))
 #endif
 .endm
 
 .macro usatx rd rs wr bit
 #ifdef HAVE_ARMV6
-    usat     \rd, #\bit, \rs
+    usat     \rd, #(\bit-1), \rs
 #else
     movs     \rd, \rs
     movmi    \rd, #0

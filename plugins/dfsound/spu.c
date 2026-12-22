@@ -484,16 +484,45 @@ static noinline int name(int * __restrict__ dst,              \
  return ret;                                 \
 }
 
+#ifdef HAVE_ARMV6
+extern int *hold_samples(int *dst, int *end, const short *block, int *pos, int sinc);
+
+static noinline int do_samples_nointerp(int *dst,
+ int (*decode_f)(void *ctx, int ch, sample_buf *), void *ctx,
+ int ch, int ns_to, sample_buf *sb, int sinc, int *spos_p, int *sbpos_p)
+{
+ int pos = (*sbpos_p << 16) + *spos_p;
+ int *out = dst, *end = dst + ns_to;
+ int ret = ns_to;
+
+ while (out < end)
+ {
+  out = hold_samples(out, end, sb->decode, &pos, sinc);
+  if (pos >= 28 << 16)
+  {
+   pos -= 28 << 16;
+   if (decode_f(ctx, ch, sb) && out - dst <= ret)
+    ret = out - dst - 1;
+  }
+ }
+
+ *spos_p = pos & 0xffff;
+ *sbpos_p = pos >> 16;
+ return ret;
+}
+#else
 #define interp_none_start \
   short fa = buf[sbpos]
 #define interp_none_get(...) fa
 #define interp_none_update fa = buf[sbpos]
 
+make_do_samples(do_samples_nointerp, ,
+  interp_none_start, interp_none_get, interp_none_update)
+#endif
+
 #define interp_simple_get(buf, sbpos, spos) \
   (buf[sbpos-2] * (0x10000 - spos) + buf[sbpos-1] * spos) >> 16
 
-make_do_samples(do_samples_nointerp, ,
-  interp_none_start, interp_none_get, interp_none_update)
 make_do_samples(do_samples_simple, ,
   , interp_simple_get, )
 make_do_samples(do_samples_gauss, ,

@@ -154,6 +154,58 @@ FUNCTION(mix_chan_rvb): @ (int *SSumLR, int count, int lv, int rv, int *rvb)
 
 #endif
 
+#ifdef HAVE_ARMV6
+
+@ Take samples at a fixed step while the position is inside the block of 28.
+@ in: r3 -> position, 16.16, updated; out: r0: the end of what was written
+FUNCTION(hold_samples): @ (int *dst, int *end, const short *block, int *pos, int sinc)
+    ldr         r12,[sp]
+    stmfd       sp!, {r4-r9,lr}
+    ldr         r4, [r3]
+    mov         r5, #28<<16
+    add         lr, r12,r12,lsl #1
+    rsb         lr, lr, r5             @ below it four samples are left
+    sub         r1, #3*4
+    b           1f
+0:
+    mov         r6, r4, asr #16
+    add         r4, r12
+    mov         r7, r4, asr #16
+    add         r4, r12
+    mov         r8, r4, asr #16
+    add         r4, r12
+    mov         r9, r4, asr #16
+    add         r4, r12
+    add         r6, r2, r6, lsl #1
+    add         r7, r2, r7, lsl #1
+    add         r8, r2, r8, lsl #1
+    add         r9, r2, r9, lsl #1
+    ldrsh       r6, [r6]
+    ldrsh       r7, [r7]
+    ldrsh       r8, [r8]
+    ldrsh       r9, [r9]
+    stmia       r0!, {r6-r9}
+1:
+    cmp         r4, lr
+    cmplt       r0, r1
+    blt         0b
+    add         r1, #3*4
+    b           3f
+2:
+    mov         r6, r4, asr #16
+    add         r6, r2, r6, lsl #1
+    ldrsh       r6, [r6]
+    add         r4, r12
+    str         r6, [r0], #4
+3:
+    cmp         r4, r5
+    cmplt       r0, r1
+    blt         2b
+    str         r4, [r3]
+    ldmfd       sp!, {r4-r9,pc}
+
+#endif
+
 #ifdef __ELF__
 .section .note.GNU-stack,"",%progbits
 #endif

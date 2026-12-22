@@ -264,7 +264,7 @@ struct gpu_unai_inner_t {
 	};
 
 	// Color for flat-shaded, texture-blended prims
-	u8  r5, g5, b5, pad5;     // 20 5-bit light for sprite asm
+	u32 unused1;              // 20
 	union {
 	  u32 bgr0888;            // 24 8-bit light for dithered prims
 	  struct {

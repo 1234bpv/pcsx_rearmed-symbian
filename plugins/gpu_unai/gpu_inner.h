@@ -488,7 +488,7 @@ static noinline void gpuSpriteDriverFn(le16_t *pPixel, u32 count, const u8 *pTxt
 		if (!uSrc) goto endsprite;
 
 		if (CF_LIGHT)
-			uSrc = gpuLightingTXT(uSrc, bgr0888);
+			uSrc = gpuLightingTXTDither(uSrc, bgr0888, 0);
 
 		should_blend = uSrc & 0x8000;
 		if (CF_BLEND && should_blend)

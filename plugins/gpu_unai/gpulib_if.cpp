@@ -367,19 +367,9 @@ static inline void textured_sprite(int &cpu_cycles_sum, int &cpu_cycles)
   u32 driver_idx = Blending_Mode | gpu_unai.TEXT_MODE | gpu_unai.Masking | Blending | (gpu_unai.PixelMSB>>1);
   s32 w = 0, h = 0;
 
-  //senquack - Only color 808080h-878787h allows skipping lighting calculation:
-  // This fixes Silent Hill running animation on loading screens:
-  // (On PSX, color values 0x00-0x7F darken the source texture's color,
-  //  0x81-FF lighten textures (ultimately clamped to 0x1F),
-  //  0x80 leaves source texture color unchanged, HOWEVER,
-  //   gpu_unai uses a simple lighting LUT whereby only the upper
-  //   5 bits of an 8-bit color are used, so 0x80-0x87 all behave as
-  //   0x80.
-  //
-  // NOTE: I've changed all textured sprite draw commands here and
-  //  elsewhere to use proper behavior, but left poly commands
-  //  alone, I don't want to slow rendering down too much. (TODO)
-  if (need_lighting(le32_raw(gpu_unai.PacketBuffer.U4[0])))
+  // 0x808080 leaves the colours of the texture as they are, see prim_try_simplify_quad_t() for
+  // the polygons that come here: the light must be that of the polygons.
+  if ((le32_raw(gpu_unai.PacketBuffer.U4[0]) & HTOLE32(0xFFFFFF)) != HTOLE32(0x808080))
     driver_idx |= Lighting;
   PS driver = gpuSpriteDrivers[driver_idx];
   // designated initialisers are not available in C++ before GCC 4.7

@@ -492,14 +492,20 @@ FUNCTION(\name):
     .cfi_rel_offset lr, 4*3
     ldr     r5, [r3, #0x18]    @ y0
     ldr     r7, [r3, #0x1c]    @ y1
-    ldr     r8, [r3, #0x20]    @ rbg5
+.if \light
+    ldr     r8, [r3, #0x24]    @ bgr888
+.endif
     mov     r6, r2             @ saved_w
     ldr     r2, [r3, #0x04]    @ pal
     ldr     r10,[r3, #0x08]    @ u
     ldr     r11,[r3, #0x10]    @ mask_v00u
     sub     r5, r7, r5         @ h
-    mov     r7, r8, lsl #(8+2) @ 0bbb bb00 0ggg gg00 0rrr rr00 0000 0000
-    mov     r8, r8, lsl #(16+2)@ 0ggg gg00 ...
+.if \light
+    uxtb16  r7, r8
+    and     r8, r8, #0xff00
+    mov     r7, r7, lsl #7     @ 0bbb bbbb b000 0000 0rrr rrrr r000 0000
+    mov     r8, r8, lsl #15    @ 0ggg gggg g000 ...
+.endif
     and     r3, r11,#0xff
     orr     r6, r3, r6, lsl #16 @ (w << 16) | u_mask
     mov     r3, r6
@@ -550,19 +556,18 @@ FUNCTION(\name):
     smulbb  r4,  r4,  r7       @ -> 0000 0000 0000 orrr  rrxx xxxx xxxx xxxx
     smulbt  r9,  r9,  r8       @ -> 0000 000o gggg gxxx  xxxx xxxx xxx0 0000
     smulbt  r12, r12, r7       @ -> 00ob bbbb xxxx xxxx  xxxx xx00 0000 0000
-    and     r8,  r11, #0x001f
+    and     lr,  r11, #0x001f
+    addmi   r4,  r4,  lr,  lsl #14
     and     lr,  r11, #0x03e0
-    and     r11, r11, #0x7c00
-    addmi   r4,  r4,  r8,  lsl #14
     addmi   r9,  r9,  lr,  lsl #14
-    addmi   r12, r12, r11, lsl #14
+    and     lr,  r11, #0x7c00
+    addmi   r12, r12, lr,  lsl #14
     usat    r4,  #5,  r4,  asr #14
     usat    r9,  #5,  r9,  asr #19
     usat    r12, #5,  r12, asr #24
     orrmi   r4,  r4,  #0x8000
     orr     r4,  r4,  r9,  lsl #5
     orr     r12, r4,  r12, lsl #10
-    mov     r8,  r7,  lsl #8       @ restore r8
 .endif
     strh    r12,[r0, #-2]
     b       0b

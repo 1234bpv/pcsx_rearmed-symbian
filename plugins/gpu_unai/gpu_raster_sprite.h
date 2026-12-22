@@ -67,9 +67,6 @@ void gpuDrawS(PtrUnion packet, const PS gpuSpriteDriver, s32 *w_out, s32 *h_out)
 	gpu_unai.inn.r8 = packet.U1[0];
 	gpu_unai.inn.g8 = packet.U1[1];
 	gpu_unai.inn.b8 = packet.U1[2];
-	gpu_unai.inn.r5 = packet.U1[0] >> 3;
-	gpu_unai.inn.g5 = packet.U1[1] >> 3;
-	gpu_unai.inn.b5 = packet.U1[2] >> 3;
 	gpu_unai.inn.u = u0;
 	gpu_unai.inn.v = v0;
 	gpu_unai.inn.y0 = y0;

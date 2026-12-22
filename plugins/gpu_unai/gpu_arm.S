@@ -1955,9 +1955,9 @@ FUNCTION(poly_utx_g_rows_std_asm): @ (struct *rows)
 @ One colour: the whole state of the row loop fits into registers. The colour is in light.
 FUNCTION(poly_utx_rows_std_asm): @ (struct *rows)
     .cfi_startproc
-    stmfd   sp!, {r4-r11,lr}
-    .cfi_def_cfa_offset 4*9
-    .cfi_rel_offset lr, 4*8
+    stmfd   sp!, {r0,r4-r11,lr}
+    .cfi_def_cfa_offset 4*10
+    .cfi_rel_offset lr, 4*9
     ldmib   r0, {r4, r5}       @ x3, x4
     ldr     r6, [r0, #0x14]    @ dx3
     ldr     r7, [r0, #0x18]    @ dx4
@@ -2000,6 +2000,10 @@ FUNCTION(poly_utx_rows_std_asm): @ (struct *rows)
     add     r8, r8, r11
     subs    r12,r12,#1
     bne     1b
+    ldr     r0, [sp], #4
+    sub     r8, r8, #2
+    stmib   r0, {r4, r5}
+    str     r8, [r0, #0x34]
     ldmfd   sp!, {r4-r11,pc}
     .cfi_endproc
 

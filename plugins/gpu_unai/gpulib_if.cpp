@@ -245,10 +245,11 @@ int renderer_init(void)
 #endif
 
 #ifdef GPU_UNAI_USE_YDIV_TABLE
-  // ceil(2^29/d); [0] is not addressed due to guard checks against zero height
+  // Always above 2^29/d: polyDivY() needs that for exact negative quotients.
+  // [0] is not addressed due to guard checks against zero height
   s_yRecip[0] = 0;
   for (int d = 1; d < CHKMAX_Y; ++d)
-    s_yRecip[d] = (s32)((((u32)1 << GPU_YDIV_BITS) + d - 1) / (u32)d);
+    s_yRecip[d] = (s32)(((u32)1 << GPU_YDIV_BITS) / (u32)d + 1);
 #endif
 
   SetupLightLUT();

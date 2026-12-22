@@ -421,10 +421,7 @@ static void emit_loadreg(int r, int hr)
       addr = &psxRegs.GPR.r[r];
       break;
     }
-    u_int offset = (u_char *)addr - (u_char *)&dynarec_local;
-    assert(offset<4096);
-    assem_debug("ldr %s,fp+%d # r%d\n",regname[hr],offset,r);
-    output_w32(0xe5900000|rd_rn_rm(hr,FP,0)|offset);
+    emit_readword_indexed((char *)addr - (char *)&dynarec_local, FP, hr);
   }
 }
 
@@ -438,10 +435,7 @@ static void emit_storereg(int r, int hr)
   case CCREG: addr = &cycle_count; break;
   default: assert(r < 34u); addr = &psxRegs.GPR.r[r]; break;
   }
-  uintptr_t offset = (char *)addr - (char *)&dynarec_local;
-  assert(offset < 4096u);
-  assem_debug("str %s,fp+%d # r%d\n",regname[hr],offset,r);
-  output_w32(0xe5800000|rd_rn_rm(hr,FP,0)|offset);
+  emit_writeword_indexed(hr, (char *)addr - (char *)&dynarec_local, FP);
 }
 
 static void emit_test(int rs, int rt)
@@ -1221,10 +1215,7 @@ static void emit_ldrd(int offset, int rs, int rt)
 
 static void emit_readword(void *addr, int rt)
 {
-  uintptr_t offset = (u_char *)addr - (u_char *)&dynarec_local;
-  assert(offset<4096);
-  assem_debug("ldr %s,fp+%#x%s\n", regname[rt], offset, fpofs_name(offset));
-  output_w32(0xe5900000|rd_rn_rm(rt,FP,0)|offset);
+  emit_readword_indexed((char *)addr - (char *)&dynarec_local, FP, rt);
 }
 #define emit_readptr emit_readword
 
@@ -1281,10 +1272,7 @@ static void emit_strcch_dualindexed(int rs1, int rs2, int rt)
 
 static void emit_writeword(int rt, void *addr)
 {
-  uintptr_t offset = (u_char *)addr - (u_char *)&dynarec_local;
-  assert(offset<4096);
-  assem_debug("str %s,fp+%#x%s\n", regname[rt], offset, fpofs_name(offset));
-  output_w32(0xe5800000|rd_rn_rm(rt,FP,0)|offset);
+  emit_writeword_indexed(rt, (char *)addr - (char *)&dynarec_local, FP);
 }
 
 static void emit_umull(u_int rs1, u_int rs2, u_int hi, u_int lo)
@@ -1479,7 +1467,11 @@ static void save_regs_all(u_int reglist)
     if(reglist&(1<<i))
       assem_debug("r%d,",i);
   assem_debug("}\n");
+#ifdef NDRC_SCRATCH_AT_FP
+  output_w32(0xe90b0000|reglist); // stmdb
+#else
   output_w32(0xe88b0000|reglist);
+#endif
 }
 
 static void restore_regs_all(u_int reglist)
@@ -1491,7 +1483,11 @@ static void restore_regs_all(u_int reglist)
     if(reglist&(1<<i))
       assem_debug("r%d,",i);
   assem_debug("}\n");
+#ifdef NDRC_SCRATCH_AT_FP
+  output_w32(0xe91b0000|reglist); // ldmdb
+#else
   output_w32(0xe89b0000|reglist);
+#endif
 }
 
 // Save registers before function call
@@ -1754,6 +1750,27 @@ static void do_read_slow(struct compile_state *st, int i, const struct regstat *
   }
 }
 
+// The way to access memory at a known address: returns the base register
+static int emit_known_address(enum stub_type type, u_int addr, uintptr_t host_addr,
+  int ra, int *offset)
+{
+  *offset = 0;
+  if (!is_fp_scratch(addr)) {
+    if (addr != host_addr)
+      emit_movimm_from(addr, ra, host_addr, ra);
+    return ra;
+  }
+  assert(host_addr == (uintptr_t)&dynarec_local + (addr & 0xfff));
+  *offset = addr & 0xfff;
+  if ((type == LOADB_STUB || type == LOADH_STUB || type == LOADHU_STUB
+       || type == STOREH_STUB) && *offset > 255) {
+    emit_addimm(FP, *offset & 0xf00, ra);
+    *offset &= 0xff;
+    return ra;
+  }
+  return FP;
+}
+
 static void inline_readstub(enum stub_type type, int i, u_int addr,
   const signed char regmap[], int target, int adj, u_int reglist)
 {
@@ -1770,14 +1787,14 @@ static void inline_readstub(enum stub_type type, int i, u_int addr,
   if (handler == NULL) {
     if(rt<0||dops[i].rt1==0)
       return;
-    if(addr!=host_addr)
-      emit_movimm_from(addr,ra,host_addr,ra);
+    int base, offset;
+    base = emit_known_address(type, addr, host_addr, ra, &offset);
     switch(type) {
-      case LOADB_STUB:  emit_movsbl_indexed(0,ra,rt); break;
-      case LOADBU_STUB: emit_movzbl_indexed(0,ra,rt); break;
-      case LOADH_STUB:  emit_movswl_indexed(0,ra,rt); break;
-      case LOADHU_STUB: emit_movzwl_indexed(0,ra,rt); break;
-      case LOADW_STUB:  emit_readword_indexed(0,ra,rt); break;
+      case LOADB_STUB:  emit_movsbl_indexed(offset,base,rt); break;
+      case LOADBU_STUB: emit_movzbl_indexed(offset,base,rt); break;
+      case LOADH_STUB:  emit_movswl_indexed(offset,base,rt); break;
+      case LOADHU_STUB: emit_movzwl_indexed(offset,base,rt); break;
+      case LOADW_STUB:  emit_readword_indexed(offset,base,rt); break;
       default:          assert(0);
     }
     return;
@@ -1969,12 +1986,12 @@ static void inline_writestub(enum stub_type type, int i, u_int addr,
   uintptr_t host_addr = 0;
   void *handler = get_direct_memhandler(mem_wtab, addr, type, &host_addr);
   if (handler == NULL) {
-    if(addr!=host_addr)
-      emit_movimm_from(addr,ra,host_addr,ra);
+    int base, offset;
+    base = emit_known_address(type, addr, host_addr, ra, &offset);
     switch(type) {
-      case STOREB_STUB: emit_writebyte_indexed(rt,0,ra); break;
-      case STOREH_STUB: emit_writehword_indexed(rt,0,ra); break;
-      case STOREW_STUB: emit_writeword_indexed(rt,0,ra); break;
+      case STOREB_STUB: emit_writebyte_indexed(rt,offset,base); break;
+      case STOREH_STUB: emit_writehword_indexed(rt,offset,base); break;
+      case STOREW_STUB: emit_writeword_indexed(rt,offset,base); break;
       default:          assert(0);
     }
     return;

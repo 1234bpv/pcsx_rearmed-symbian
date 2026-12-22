@@ -1,7 +1,16 @@
 
 #define PTRSZ __SIZEOF_POINTER__
 
+#if defined(__arm__) && defined(__SYMBIAN32__)
+/* The offsets are from FP and negative: the scratchpad starts at FP, because it can not be
+   mapped at its own address. The registers are saved right below FP. */
+#define NDRC_SCRATCH_AT_FP	1
+#define LO_dynarec_local_size	1376
+#define LO_mini_ht		(-LO_dynarec_local_size)
+#define LO_cycle_count		(LO_mini_ht + PTRSZ*32*2)
+#else
 #define LO_cycle_count		64
+#endif
 #define LO_last_count		(LO_cycle_count + 4)
 #define LO_address		(LO_last_count + 4)
 #define LO_hack_addr		(LO_address + 4)
@@ -40,7 +49,14 @@
 #define LO_ram_offset		(LO_saved_lr + PTRSZ)
 #define LO_hash_table_ptr	(LO_ram_offset + PTRSZ)
 #define LO_scratch_offset	(LO_hash_table_ptr + PTRSZ)
+#ifdef NDRC_SCRATCH_AT_FP
+#define LO_save_area		(LO_scratch_offset + PTRSZ)
+#if LO_save_area > -64
+#error LO_dynarec_local_size is too small
+#endif
+#else
 #define LO_mini_ht		(LO_scratch_offset + PTRSZ)
 #define LO_dynarec_local_size	(LO_mini_ht + PTRSZ*32*2)
+#endif
 
 #define LO_cop2_to_gte_divider_tab_ptr	(LO_gte_divider_tab_ptr - LO_reg_cop2d)

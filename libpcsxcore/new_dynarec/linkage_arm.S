@@ -36,17 +36,29 @@
 #endif
 
 /* make mini_ht reachable with a single armv4 insn */
-#if (LO_mini_ht & ~0xff0)
+#if (LO_mini_ht & ~0xff0) && (-LO_mini_ht & ~0xff0)
 #error misligned mini_ht
 #endif
 
 	.bss
-	.align	4
 	.global dynarec_local
 	.type	dynarec_local, %object
+#ifdef NDRC_SCRATCH_AT_FP
+	.align	5
+	.space	LO_dynarec_local_size
+	.size	dynarec_local, 0x10000
+dynarec_local:
+	.space	0x10000		/* scratchpad and hardware registers */
+#define SAVE_REGS	stmdb
+#define RESTORE_REGS	ldmdb
+#else
+	.align	4
 	.size	dynarec_local, LO_dynarec_local_size
 dynarec_local:
 	.space	LO_dynarec_local_size
+#define SAVE_REGS	stmia
+#define RESTORE_REGS	ldmia
+#endif
 
 #define DRC_VAR_(name, vname, size_) \
 	vname = dynarec_local + LO_##name; \
@@ -323,72 +335,72 @@ FUNCTION(new_dyna_leave):
 
 	.align	2
 FUNCTION(invalidate_addr_r0):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	b	invalidate_addr_call
 	.size	invalidate_addr_r0, .-invalidate_addr_r0
 	.align	2
 FUNCTION(invalidate_addr_r1):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	mov	r0, r1
 	b	invalidate_addr_call
 	.size	invalidate_addr_r1, .-invalidate_addr_r1
 	.align	2
 FUNCTION(invalidate_addr_r2):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	mov	r0, r2
 	b	invalidate_addr_call
 	.size	invalidate_addr_r2, .-invalidate_addr_r2
 	.align	2
 FUNCTION(invalidate_addr_r3):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	mov	r0, r3
 	b	invalidate_addr_call
 	.size	invalidate_addr_r3, .-invalidate_addr_r3
 	.align	2
 FUNCTION(invalidate_addr_r4):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	mov	r0, r4
 	b	invalidate_addr_call
 	.size	invalidate_addr_r4, .-invalidate_addr_r4
 	.align	2
 FUNCTION(invalidate_addr_r5):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	mov	r0, r5
 	b	invalidate_addr_call
 	.size	invalidate_addr_r5, .-invalidate_addr_r5
 	.align	2
 FUNCTION(invalidate_addr_r6):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	mov	r0, r6
 	b	invalidate_addr_call
 	.size	invalidate_addr_r6, .-invalidate_addr_r6
 	.align	2
 FUNCTION(invalidate_addr_r7):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	mov	r0, r7
 	b	invalidate_addr_call
 	.size	invalidate_addr_r7, .-invalidate_addr_r7
 	.align	2
 FUNCTION(invalidate_addr_r8):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	mov	r0, r8
 	b	invalidate_addr_call
 	.size	invalidate_addr_r8, .-invalidate_addr_r8
 	.align	2
 FUNCTION(invalidate_addr_r9):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	mov	r0, r9
 	b	invalidate_addr_call
 	.size	invalidate_addr_r9, .-invalidate_addr_r9
 	.align	2
 FUNCTION(invalidate_addr_r10):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	mov	r0, r10
 	b	invalidate_addr_call
 	.size	invalidate_addr_r10, .-invalidate_addr_r10
 	.align	2
 FUNCTION(invalidate_addr_r12):
-	stmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
+	SAVE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, lr}
 	mov	r0, r12
 	.size	invalidate_addr_r12, .-invalidate_addr_r12
 	.align	2
@@ -398,7 +410,7 @@ invalidate_addr_call:
 	cmp	r0, r12
 	cmpcs   lr, r0
 	blcc	ndrc_write_invalidate_one
-	ldmia	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, pc}
+	RESTORE_REGS	fp, {r0, r1, r2, r3, EXTRA_UNSAVED_REGS r12, pc}
 	.size	invalidate_addr_call, .-invalidate_addr_call
 
 	.align	2

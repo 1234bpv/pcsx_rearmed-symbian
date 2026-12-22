@@ -422,7 +422,8 @@ unsigned int g_s2_links;                                            // ndrc_patc
 int ndrc_s2_d1;
 // 0: scratchpad accesses take the slow stubs, as before the direct path.
 // 1: direct path, but a pointer is not followed through loads and additions.
-int ndrc_scratch = 2;
+// 2: as 1, and pointers are followed. 3: also without loading the host address.
+int ndrc_scratch = 3;
 unsigned int g_s2_slow[2][6];
 
 void ndrc_s2_slow_count(u_int addr, u_int is_write)
@@ -540,6 +541,20 @@ u_int ndrc_dbg_addr, ndrc_dbg_pass, ndrc_dbg_i, ndrc_dbg_slen, ndrc_dbg_out;
 #else
 #define NDRC_DBG_PASS(n)
 #endif
+
+// Can it be accessed as [FP, #offset]?
+static int is_fp_scratch(u_int addr)
+{
+#ifdef NDRC_SCRATCH_AT_FP
+  #ifdef PS1_STAGE2_PROFILE
+  if (ndrc_scratch < 3)
+    return 0;
+  #endif
+  return addr - 0x1f800000u < 0x1000u;
+#else
+  return 0;
+#endif
+}
 
 static int new_recompile_block(u_int addr);
 static void invalidate_block(struct block_info *block);
@@ -1770,6 +1785,8 @@ static const char *fpofs_name(u_int ofs)
 #include "assem_x64.c"
 #endif
 #ifdef __arm__
+static void emit_readword_indexed(int offset, int rs, int rt);
+static void emit_writeword_indexed(int rt, int offset, int rs);
 #include "assem_arm.c"
 #endif
 #ifdef __aarch64__
@@ -3386,8 +3403,14 @@ static void *emit_fastpath_cmp_jump(struct compile_state *st, int i,
       emit_cmpimm(HOST_TEMPREG,0x1000);
       jaddr=out;
       emit_jc(0);
-      emit_readptr(&scratch_offset,HOST_TEMPREG);
-      *offset_reg = HOST_TEMPREG; // the caller releases it
+      if (is_fp_scratch(0x1f800000)) {
+        *offset_reg = FP;
+        *addr_reg_override = HOST_TEMPREG; // the caller releases it
+      }
+      else {
+        emit_readptr(&scratch_offset,HOST_TEMPREG);
+        *offset_reg = HOST_TEMPREG; // the caller releases it
+      }
     }
 #endif
     else {
@@ -4463,7 +4486,13 @@ static void c2ls_assemble(struct compile_state *st, int i,
   else
     type=LOADW_STUB;
 
-  if (c && !ram80x_io) {
+  if (c && is_fp_scratch(addr_const)) {
+    if (dops[i].opcode == 0x32)
+      emit_readword_indexed(addr_const & 0xffc, FP, tl);
+    else
+      emit_writeword_indexed(tl, addr_const & 0xffc, FP);
+  }
+  else if (c && !ram80x_io) {
     jaddr2=out;
     emit_jmp(0); // inline_readstub/inline_writestub?
   }
@@ -5112,6 +5141,19 @@ static void loop_preload(signed char pre[],signed char entry[])
   }
 }
 
+// Such an access needs no address in a register.
+static int is_known_fp_scratch(int i, const struct regstat *i_regs)
+{
+  int rs = get_reg(i_regs->regmap, dops[i].rs1);
+  u_int c = i_regs->wasconst;
+  if (dops[i].itype == C2LS)
+    c &= i_regs->isconst;
+  else if (dops[i].itype != LOAD && dops[i].itype != STORE)
+    return 0;
+  return dops[i].rs1 != 0 && rs >= 0 && ((c >> rs) & 1)
+    && is_fp_scratch(constmap[i][rs] + cinfo[i].imm);
+}
+
 // Generate address for load/store instruction
 // goes to AGEN (or temp) for writes, FTEMP for LOADLR and cop1/2 loads
 // AGEN is assigned by pass5b_preallocate2
@@ -5171,7 +5213,9 @@ static void address_generation(int i, const struct regstat *i_regs, signed char 
       else if(c) {
         if(dops[i].rs1!=dops[i].rt1||dops[i].itype!=LOAD) {
           assert(ra >= 0);
-          if(!entry||entry[ra]!=agr) {
+          if (is_known_fp_scratch(i, i_regs))
+            ;
+          else if(!entry||entry[ra]!=agr) {
             if (dops[i].opcode==0x22||dops[i].opcode==0x26) {
               emit_movimm((constmap[i][rs]+offset)&0xFFFFFFFC,ra); // LWL/LWR
             }else{
@@ -5205,7 +5249,7 @@ static void address_generation(int i, const struct regstat *i_regs, signed char 
     // Actual address
     agr=AGEN1+((i+1)&1);
     ra=get_reg(i_regs->regmap,agr);
-    if(ra>=0) {
+    if (ra >= 0 && !is_known_fp_scratch(i+1, &regs[i+1])) {
       int rs=get_reg(regs[i+1].regmap,dops[i+1].rs1);
       int offset=cinfo[i+1].imm;
       int c=(regs[i+1].wasconst>>rs)&1;

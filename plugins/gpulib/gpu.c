@@ -18,6 +18,9 @@
 #include "../../libpcsxcore/gpu.h" // meh
 #include "../../frontend/plugin_lib.h"
 #include "../../include/compiler_features.h"
+#ifdef __arm__
+#include "../../include/arm_features.h"
+#endif
 
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
@@ -1004,6 +1007,57 @@ void GPUwriteData(uint32_t data)
   GPU_DIAG(g_gpulibRenderTicks += (unsigned int)(ndrc_symbian_fastcount() - _rt0);)
 }
 
+#ifdef HAVE_ARMV6
+// Most ordering table entries are empty and lie at descending addresses. Returns the last entry
+// reached in at most max steps; stops early at stop_addr and at anything that needs the common path.
+static uint32_t *skip_empty_entries(uint32_t *rambase, uint32_t *list,
+  uint32_t stop_addr, int *max)
+{
+  uint32_t word = list[0], at = (char *)list - (char *)rambase;
+  int left = *max;
+  asm volatile(
+    "  subs %[left], %[left], #2\n"
+    "  blt 2f\n"
+    "0:\n"
+    "  cmp %[word], %[stop]\n"
+    "  cmpne %[word], #0x200000\n"
+    "  bhs 2f\n"
+    "  bic %[at], %[word], #3\n"
+    "  ldr %[word], [%[base], %[at]]\n"
+    "  pld [%[ahead], %[at]]\n"
+    "  cmp %[word], %[stop]\n"
+    "  cmpne %[word], #0x200000\n"
+    "  bhs 1f\n"
+    "  bic %[at], %[word], #3\n"
+    "  ldr %[word], [%[base], %[at]]\n"
+    "  subs %[left], %[left], #2\n"
+    "  bge 0b\n"
+    "  b 2f\n"
+    "1:\n"
+    "  sub %[left], %[left], #1\n"
+    "2:\n"
+    "  add %[left], %[left], #2\n"
+    : [left] "+r" (left), [word] "+r" (word), [at] "+r" (at)
+    : [base] "r" (rambase), [ahead] "r" (rambase - 8), [stop] "r" (stop_addr)
+    : "cc", "memory");
+  *max = left;
+  return rambase + at / 4;
+}
+#else
+static uint32_t *skip_empty_entries(uint32_t *rambase, uint32_t *list,
+  uint32_t stop_addr, int *max)
+{
+  uint32_t word = LE32TOH(list[0]);
+  while (word < 0x800000 && word != stop_addr && *max > 0) {
+    list = rambase + (word & 0x1fffff) / 4;
+    preload(list - 8);
+    word = LE32TOH(list[0]);
+    --*max;
+  }
+  return list;
+}
+#endif
+
 long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
   uint32_t *progress_addr, int32_t *cycles_last_cmd)
 {
@@ -1027,15 +1081,11 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
     list = rambase + (addr & 0x1fffff) / 4;
     word = LE32TOH(list[0]);
     if (!progress_addr && gpu.cmd_len <= 0) {
-      // Most ordering table entries are empty and lie at descending addresses.
       // The last entry and the loop detection are left to the common path.
-      int first = count;
-      while (word < 0x800000 && word != ld_addr && count != ld_count) {
-        list = rambase + (word & 0x1fffff) / 4;
-        preload(list - 8);
-        word = LE32TOH(list[0]);
-        count++;
-      }
+      int first = count, max = ld_count - count;
+      list = skip_empty_entries(rambase, list, ld_addr, &max);
+      word = LE32TOH(list[0]);
+      count = ld_count - max;
       cpu_cycles_sum += (count - first) * 10;
     }
     len = word >> 24;

@@ -22,6 +22,9 @@
 */
 
 #include "psxdma.h"
+#ifdef __arm__
+#include "arm_features.h"
+#endif
 #include "gpu.h"
 
 #ifndef min
@@ -273,6 +276,48 @@ void psxAbortDma2() {
 	psxRegs.gpuIdleAfter = psxRegs.cycle + gpu_scale_cycles(32);
 }
 
+// Links count words downwards from mem, each to the one below it. Returns the word below the last one.
+static u32 *link_table(u32 *mem, u32 madr, u32 count)
+{
+	u32 next = (madr - 4) & 0xffffff;
+
+#ifdef HAVE_ARMV6
+	if (count >= 8) {
+		asm volatile(
+			"	sub r9, %[next], #4\n"
+			"	sub r8, %[next], #8\n"
+			"	sub r7, %[next], #12\n"
+			"	sub r6, %[next], #16\n"
+			"	sub r5, %[next], #20\n"
+			"	sub r4, %[next], #24\n"
+			"	sub r3, %[next], #28\n"
+			"	mov r10, %[next]\n"
+			"	add %[mem], %[mem], #4\n"
+			"	sub %[count], %[count], #8\n"
+			"0:\n"
+			"	stmdb %[mem]!, {r3-r10}\n"
+			"	sub r3, r3, #32\n"
+			"	sub r4, r4, #32\n"
+			"	sub r5, r5, #32\n"
+			"	sub r6, r6, #32\n"
+			"	sub r7, r7, #32\n"
+			"	sub r8, r8, #32\n"
+			"	sub r9, r9, #32\n"
+			"	sub r10, r10, #32\n"
+			"	subs %[count], %[count], #8\n"
+			"	bge 0b\n"
+			"	add %[count], %[count], #8\n"
+			"	mov %[next], r10\n"
+			"	sub %[mem], %[mem], #4\n"
+			: [mem] "+r" (mem), [next] "+r" (next), [count] "+r" (count)
+			: : "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "cc", "memory");
+	}
+#endif
+	for (; count > 0; count--, next -= 4)
+		*mem-- = SWAP32(next & 0xffffff);
+	return mem;
+}
+
 void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 	u32 words, words_max;
 	u32 *mem;
@@ -292,10 +337,8 @@ void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 		// already 32-bit size
 		words = bcr;
 
-		while (bcr-- && mem > (u32 *)psxRegs.ptrs.psxM) {
-			*mem-- = SWAP32((madr - 4) & 0xffffff);
-			madr -= 4;
-		}
+		words_max = mem - (u32 *)psxRegs.ptrs.psxM;
+		mem = link_table(mem, madr, bcr < words_max ? bcr : words_max);
 		*++mem = SWAP32(0xffffff);
 
 		// halted

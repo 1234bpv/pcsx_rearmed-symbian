@@ -2141,7 +2141,27 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
           c2op_call_MACtoIR(lm, need_flags, fm_zero);
         }
         break;
+#if defined(HAVE_ARMV6) && !defined(__ARM_NEON__)
+      case GTEOP_NCCS:
+        if (shift && lm)
+          handler = need_flags ? gteNCCS_sf1lm1_arm : gteNCCS_sf1lm1_nf_arm;
+        goto do_handler;
+      case GTEOP_NCCT:
+        if (shift && lm)
+          handler = need_flags ? gteNCCT_sf1lm1_arm : gteNCCT_sf1lm1_nf_arm;
+        goto do_handler;
+      case GTEOP_DPCT:
+        if (shift && !lm)
+          handler = need_flags ? gteDPCT_sf1lm0_arm : gteDPCT_sf1lm0_nf_arm;
+        goto do_handler;
+#endif
       case GTEOP_DPCS:
+#if defined(HAVE_ARMV6) && !defined(__ARM_NEON__)
+        if (shift && !lm) {
+          handler = need_flags ? gteDPCS_sf1lm0_arm : gteDPCS_sf1lm0_nf_arm;
+          goto do_handler;
+        }
+#endif
         c2op_prologue(st,c2op,i,i_regs,reglist);
         c2op_call_rgb_func(shift?gteDPCS_part_shift:gteDPCS_part_noshift,lm,need_ir,need_flags);
         break;

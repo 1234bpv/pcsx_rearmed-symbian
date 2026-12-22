@@ -19,6 +19,10 @@
 #elif defined(FLAGLESS)
 #define gteRTPS_sf1lm0_arm gteRTPS_sf1lm0_nf_arm
 #define gteRTPT_sf1lm0_arm gteRTPT_sf1lm0_nf_arm
+#define gteNCCS_sf1lm1_arm gteNCCS_sf1lm1_nf_arm
+#define gteNCCT_sf1lm1_arm gteNCCT_sf1lm1_nf_arm
+#define gteDPCS_sf1lm0_arm gteDPCS_sf1lm0_nf_arm
+#define gteDPCT_sf1lm0_arm gteDPCT_sf1lm0_nf_arm
 #endif
 #ifdef FLAGLESS
 #define F(...)
@@ -41,6 +45,7 @@
 #define gteRTPS_sf1lm0   ESYM(gteRTPS_sf1lm0)
 #define gteRTPT_sf1lm0   ESYM(gteRTPT_sf1lm0)
 #define gteMVMVA_generic ESYM(gteMVMVA_generic)
+#define gteDispatch      ESYM(gteDispatch)
 #endif
 
 .syntax unified
@@ -932,6 +937,235 @@ call_gteRTPT_sf1lm0:
     .size    gteRTPT_sf1lm0_arm, .-gteRTPT_sf1lm0_arm
 
 #endif // HAVE_ARMV5
+
+#if defined(HAVE_ARMV6) && !defined(WS)
+@ The colours. An operation begins with a check of its constants, one above the limit sets Q and
+@ the C code does the whole operation. Below the limits no sum leaves 32 bits.
+
+.macro limit_flag to from sh bit
+ F( cmp      \to, \from, asr #\sh )
+ F( orrne    r1, #1<<\bit     )
+.endm
+
+@ limits: 4.0 for the matrices, 2^17 for the background
+.macro ncc_begin
+    push     {r4-r11,lr}
+    add      r12,r0, #4*(32+8)
+    ldmia    r12!,{r2-r9}         @ L, BK
+    msr      CPSR_f, #0           @ clears Q
+    ssat16   r10,#15,r2
+    ssat16   r10,#15,r3
+    ssat16   r10,#15,r4
+    ssat16   r10,#15,r5
+    ssat16   r10,#15,r6
+    ssat     r10,#18,r7
+    ssat     r10,#18,r8
+    ssat     r10,#18,r9
+    ldmia    r12,{r2-r6}          @ LC
+    mov      lr, r0               @ gteV0
+    ssat16   r10,#15,r2
+    ssat16   r10,#15,r3
+    ssat16   r10,#15,r4
+    ssat16   r10,#15,r5
+    ssat16   r10,#15,r6
+    mrs      r12,CPSR
+    tst      r12,#1<<27
+    bne      call_gteDispatch
+ F( mov      r1, #0          )
+.endm
+
+@ in: lr -> vertex, advanced; out: r8: the colour, r4-r6: gteMAC123 << 8
+.macro ncc_vertex
+    ldrd     r2, r3, [lr], #8     @ gteV|XYZ
+    add      r12,r0, #4*(32+8)
+    ldmia    r12!,{r4-r8}         @ L
+    smuad    r9, r4, r2           @ L11 * vx + L12 * vy
+    smultb   r10,r5, r2           @ L21 * vx
+    smuad    r11,r7, r2           @ L31 * vx + L32 * vy
+    smlabb   r9, r5, r3, r9       @ L13 * vz
+    smlabt   r10,r6, r2, r10      @ L22 * vy
+    smlabb   r11,r8, r3, r11      @ L33 * vz
+    smlatb   r10,r6, r3, r10      @ L23 * vz
+    usat     r4, #15,r9, asr #12
+    usat     r6, #15,r11,asr #12
+    usat     r5, #15,r10,asr #12
+    limit_flag r4, r9, 12, 24
+    limit_flag r5, r10,12, 23
+    limit_flag r6, r11,12, 22
+    pkhbt    r4, r4, r5, lsl #16
+    ldmia    r12,{r2,r3,r7-r12}   @ BK, LC
+    lsl      r2, #12
+    lsl      r3, #12
+    lsl      r7, #12
+    smlad    r2, r8, r4, r2       @ LR1 * ir1 + LR2 * ir2
+    smlatb   r3, r9, r4, r3       @ LG1 * ir1
+    smlad    r7, r11,r4, r7       @ LB1 * ir1 + LB2 * ir2
+    smlabb   r2, r9, r6, r2       @ LR3 * ir3
+    smlabt   r3, r10,r4, r3       @ LG2 * ir2
+    smlabb   r7, r12,r6, r7       @ LB3 * ir3
+    smlatb   r3, r10,r6, r3       @ LG3 * ir3
+    ldr      r8, [r0, #4*6]       @ gteRGB
+    usat     r4, #15,r2, asr #12
+    usat     r6, #15,r7, asr #12
+    usat     r5, #15,r3, asr #12
+    limit_flag r4, r2, 12, 24
+    limit_flag r5, r3, 12, 23
+    limit_flag r6, r7, 12, 22
+    uxtb     r9, r8
+    uxtb     r10,r8, ror #8
+    uxtb     r11,r8, ror #16
+    smulbb   r4, r4, r9
+    smulbb   r5, r5, r10
+    smulbb   r6, r6, r11
+    and      r8, #0xff000000
+    usat     r9, #8, r4, asr #12
+    usat     r10,#8, r5, asr #12
+    usat     r11,#8, r6, asr #12
+    limit_flag r9, r4, 12, 21
+    limit_flag r10,r5, 12, 20
+    limit_flag r11,r6, 12, 19
+    orr      r8, r8, r9
+    orr      r8, r8, r10,lsl #8
+    orr      r8, r8, r11,lsl #16
+.endm
+
+.macro ncc_end
+    asr      r4, #8               @ within 0..7f80, IR is the same
+    asr      r5, #8
+    asr      r6, #8
+    add      r2, r0, #4*25
+    add      r3, r0, #4*9
+    stmia    r2, {r4-r6}          @ gteMAC123
+    stmia    r3, {r4-r6}          @ gteIR123
+ F( tst      r1, #3<<23      )
+ F( orrne    r1, #1<<31      )
+ F( str      r1, [r0, #4*(32+31)] ) @ gteFLAG
+    pop      {r4-r11,pc}
+.endm
+
+FUNCTION(gteNCCT_sf1lm1_arm):     @ r0=CP2 (d,c), r1=opcode
+    ncc_begin
+0:
+    ncc_vertex
+    sub      r2, lr, r0
+    add      r3, r0, r2, lsr #1
+    cmp      r2, #3*8
+    str      r8, [r3, #4*(20-1)]  @ gteRGB0..2
+    blo      0b
+    ncc_end
+    .size    gteNCCT_sf1lm1_arm, .-gteNCCT_sf1lm1_arm
+
+FUNCTION(gteNCCS_sf1lm1_arm):     @ r0=CP2 (d,c), r1=opcode
+    ncc_begin
+    ncc_vertex
+    ldr      r2, [r0, #4*21]
+    ldr      r3, [r0, #4*22]
+    str      r8, [r0, #4*22]      @ gteRGB2
+    strd     r2, r3, [r0, #4*20]
+    ncc_end
+    .size    gteNCCS_sf1lm1_arm, .-gteNCCS_sf1lm1_arm
+
+@ limits: 2^23 for the far colour
+@ out: r8: CODE, r9-r11: FC, r12: gteIR0
+.macro dpc_begin
+    push     {r4-r11,lr}
+    add      r12,r0, #4*(32+21)
+    ldmia    r12,{r9-r11}         @ FC
+    msr      CPSR_f, #0           @ clears Q
+    ldrh     r12,[r0, #4*8]       @ gteIR0
+    ssat     r2, #24,r9
+    ssat     r2, #24,r10
+    ssat     r2, #24,r11
+    mrs      r2, CPSR
+    ldr      r8, [r0, #4*6]       @ gteRGB
+    tst      r2, #1<<27
+    bne      call_gteDispatch
+ F( mov      r1, #0          )
+.endm
+
+@ in: r2: a colour; out: r2: the new one without its CODE, r4-r6: gteMAC123 << 12, r3,r7,lr: gteIR123
+.macro dpc_colour
+    uxtb     r4, r2
+    uxtb     r5, r2, ror #8
+    uxtb     r6, r2, ror #16
+    sub      r2, r9, r4, lsl #4   @ FC - colour
+    sub      r3, r10,r5, lsl #4
+    sub      r7, r11,r6, lsl #4
+    lsl      r4, #16
+    ssat     lr, #16,r2
+    limit_flag lr, r2, 0, 24
+    ssat     r2, #16,r3
+    smlabb   r4, r12,lr, r4
+    limit_flag r2, r3, 0, 23
+    lsl      r5, #16
+    ssat     r3, #16,r7
+    smlabb   r5, r12,r2, r5
+    limit_flag r3, r7, 0, 22
+    lsl      r6, #16
+    smlabb   r6, r12,r3, r6
+    usat     r2, #8, r4, asr #16
+    usat     r3, #8, r5, asr #16
+    limit_flag r2, r4, 16, 21
+    limit_flag r3, r5, 16, 20
+    usat     r7, #8, r6, asr #16
+    orr      r2, r2, r3, lsl #8
+    limit_flag r7, r6, 16, 19
+    orr      r2, r2, r7, lsl #16
+    ssat     r3, #16,r4, asr #12
+    ssat     r7, #16,r5, asr #12
+    ssat     lr, #16,r6, asr #12
+    limit_flag r3, r4, 12, 24
+    limit_flag r7, r5, 12, 23
+    limit_flag lr, r6, 12, 22
+.endm
+
+.macro dpc_end
+    asr      r4, #12
+    asr      r5, #12
+    asr      r6, #12
+    add      r2, r0, #4*25
+    add      r8, r0, #4*9
+    stmia    r2, {r4-r6}          @ gteMAC123
+    stmia    r8, {r3,r7,lr}       @ gteIR123
+ F( tst      r1, #3<<23      )
+ F( orrne    r1, #1<<31      )
+ F( str      r1, [r0, #4*(32+31)] ) @ gteFLAG
+    pop      {r4-r11,pc}
+.endm
+
+FUNCTION(gteDPCS_sf1lm0_arm):     @ r0=CP2 (d,c), r1=opcode
+    dpc_begin
+    mov      r2, r8
+    dpc_colour
+    and      r8, #0xff000000
+    orr      r2, r2, r8
+    ldr      r8, [r0, #4*21]
+    ldr      r9, [r0, #4*22]
+    str      r2, [r0, #4*22]      @ gteRGB2
+    strd     r8, r9, [r0, #4*20]
+    dpc_end
+    .size    gteDPCS_sf1lm0_arm, .-gteDPCS_sf1lm0_arm
+
+FUNCTION(gteDPCT_sf1lm0_arm):     @ r0=CP2 (d,c), r1=opcode
+    dpc_begin
+    and      r8, #0xff000000
+    orr      r12,#2<<16           @ the count, IR0 is only the low half
+0:
+    ldr      r2, [r0, #4*20]
+    dpc_colour
+    orr      r2, r2, r8
+    subs     r12,#1<<16
+    str      r2, [r0, #4*20]
+    add      r0, #4
+    bpl      0b
+    sub      r0, #3*4
+    dpc_end
+    .size    gteDPCT_sf1lm0_arm, .-gteDPCT_sf1lm0_arm
+
+call_gteDispatch:
+    pop      {r4-r11,lr}
+    b        gteDispatch
+#endif
 
 // only single copy of the stuff until eof
 #if !defined(FLAGLESS) && !defined(WS)

@@ -35,7 +35,11 @@ void gteRTPT_sf1lm0_ws_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteRTPT_sf1lm0_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteNCLIP_arm(psxCP2Regs *cp2_regs, u32 opcode);
 #ifdef HAVE_ARMV6
-// these need the opcode
+void gteNCLIP_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
+void gteAVSZ3_arm(psxCP2Regs *cp2_regs, u32 opcode);
+void gteAVSZ3_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
+void gteAVSZ4_arm(psxCP2Regs *cp2_regs, u32 opcode);
+void gteAVSZ4_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteNCCS_sf1lm1_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteNCCS_sf1lm1_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteNCCT_sf1lm1_arm(psxCP2Regs *cp2_regs, u32 opcode);
@@ -44,6 +48,14 @@ void gteDPCS_sf1lm0_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteDPCS_sf1lm0_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteDPCT_sf1lm0_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteDPCT_sf1lm0_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
+#endif
+
+#ifdef HAVE_ARMV6
+// nonstd calling convention (see asm)
+gte_handler gteMVMVA_sf0lm0_arm, gteMVMVA_sf0lm0_nf_arm, gteMVMVA_sf0cv3lm0_arm, gteMVMVA_sf0cv3lm0_nf_arm;
+gte_handler gteMVMVA_sf0lm1_arm, gteMVMVA_sf0lm1_nf_arm, gteMVMVA_sf0cv3lm1_arm, gteMVMVA_sf0cv3lm1_nf_arm;
+gte_handler gteMVMVA_sf1lm0_arm, gteMVMVA_sf1lm0_nf_arm, gteMVMVA_sf1cv3lm0_arm, gteMVMVA_sf1cv3lm0_nf_arm;
+gte_handler gteMVMVA_sf1lm1_arm, gteMVMVA_sf1lm1_nf_arm, gteMVMVA_sf1cv3lm1_arm, gteMVMVA_sf1cv3lm1_nf_arm;
 #endif
 
 // decomposed ops, nonstd calling convention (see asm)

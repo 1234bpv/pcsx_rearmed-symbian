@@ -23,6 +23,19 @@
 #define gteNCCT_sf1lm1_arm gteNCCT_sf1lm1_nf_arm
 #define gteDPCS_sf1lm0_arm gteDPCS_sf1lm0_nf_arm
 #define gteDPCT_sf1lm0_arm gteDPCT_sf1lm0_nf_arm
+#define gteMVMVA_sf0lm0_arm gteMVMVA_sf0lm0_nf_arm
+#define gteMVMVA_sf0lm1_arm gteMVMVA_sf0lm1_nf_arm
+#define gteMVMVA_sf1lm0_arm gteMVMVA_sf1lm0_nf_arm
+#define gteMVMVA_sf1lm1_arm gteMVMVA_sf1lm1_nf_arm
+#define gteMVMVA_sf0cv3lm0_arm gteMVMVA_sf0cv3lm0_nf_arm
+#define gteMVMVA_sf0cv3lm1_arm gteMVMVA_sf0cv3lm1_nf_arm
+#define gteMVMVA_sf1cv3lm0_arm gteMVMVA_sf1cv3lm0_nf_arm
+#define gteMVMVA_sf1cv3lm1_arm gteMVMVA_sf1cv3lm1_nf_arm
+#define gteMACtoIR_lm0_arm gteMACtoIR_lm0_nf_arm
+#define gteMACtoIR_lm1_arm gteMACtoIR_lm1_nf_arm
+#define gteNCLIP_arm gteNCLIP_nf_arm
+#define gteAVSZ3_arm gteAVSZ3_nf_arm
+#define gteAVSZ4_arm gteAVSZ4_nf_arm
 #endif
 #ifdef FLAGLESS
 #define F(...)
@@ -948,7 +961,7 @@ call_gteRTPT_sf1lm0:
 .endm
 
 @ limits: 4.0 for the matrices, 2^17 for the background
-.macro ncc_begin
+.macro ncc_begin op
     push     {r4-r11,lr}
     add      r12,r0, #4*(32+8)
     ldmia    r12!,{r2-r9}         @ L, BK
@@ -970,6 +983,7 @@ call_gteRTPT_sf1lm0:
     ssat16   r10,#15,r6
     mrs      r12,CPSR
     tst      r12,#1<<27
+    ldrne    r1, =\op
     bne      call_gteDispatch
  F( mov      r1, #0          )
 .endm
@@ -1043,8 +1057,8 @@ call_gteRTPT_sf1lm0:
     pop      {r4-r11,pc}
 .endm
 
-FUNCTION(gteNCCT_sf1lm1_arm):     @ r0=CP2 (d,c), r1=opcode
-    ncc_begin
+FUNCTION(gteNCCT_sf1lm1_arm):     @ r0=CP2 (d,c)
+    ncc_begin 0x0118043f
 0:
     ncc_vertex
     sub      r2, lr, r0
@@ -1055,8 +1069,8 @@ FUNCTION(gteNCCT_sf1lm1_arm):     @ r0=CP2 (d,c), r1=opcode
     ncc_end
     .size    gteNCCT_sf1lm1_arm, .-gteNCCT_sf1lm1_arm
 
-FUNCTION(gteNCCS_sf1lm1_arm):     @ r0=CP2 (d,c), r1=opcode
-    ncc_begin
+FUNCTION(gteNCCS_sf1lm1_arm):     @ r0=CP2 (d,c)
+    ncc_begin 0x0108041b
     ncc_vertex
     ldr      r2, [r0, #4*21]
     ldr      r3, [r0, #4*22]
@@ -1067,7 +1081,7 @@ FUNCTION(gteNCCS_sf1lm1_arm):     @ r0=CP2 (d,c), r1=opcode
 
 @ limits: 2^23 for the far colour
 @ out: r8: CODE, r9-r11: FC, r12: gteIR0
-.macro dpc_begin
+.macro dpc_begin op
     push     {r4-r11,lr}
     add      r12,r0, #4*(32+21)
     ldmia    r12,{r9-r11}         @ FC
@@ -1079,6 +1093,7 @@ FUNCTION(gteNCCS_sf1lm1_arm):     @ r0=CP2 (d,c), r1=opcode
     mrs      r2, CPSR
     ldr      r8, [r0, #4*6]       @ gteRGB
     tst      r2, #1<<27
+    ldrne    r1, =\op
     bne      call_gteDispatch
  F( mov      r1, #0          )
 .endm
@@ -1133,8 +1148,8 @@ FUNCTION(gteNCCS_sf1lm1_arm):     @ r0=CP2 (d,c), r1=opcode
     pop      {r4-r11,pc}
 .endm
 
-FUNCTION(gteDPCS_sf1lm0_arm):     @ r0=CP2 (d,c), r1=opcode
-    dpc_begin
+FUNCTION(gteDPCS_sf1lm0_arm):     @ r0=CP2 (d,c)
+    dpc_begin 0x00780010
     mov      r2, r8
     dpc_colour
     and      r8, #0xff000000
@@ -1146,8 +1161,8 @@ FUNCTION(gteDPCS_sf1lm0_arm):     @ r0=CP2 (d,c), r1=opcode
     dpc_end
     .size    gteDPCS_sf1lm0_arm, .-gteDPCS_sf1lm0_arm
 
-FUNCTION(gteDPCT_sf1lm0_arm):     @ r0=CP2 (d,c), r1=opcode
-    dpc_begin
+FUNCTION(gteDPCT_sf1lm0_arm):     @ r0=CP2 (d,c)
+    dpc_begin 0x00f8002a
     and      r8, #0xff000000
     orr      r12,#2<<16           @ the count, IR0 is only the low half
 0:
@@ -1165,12 +1180,241 @@ FUNCTION(gteDPCT_sf1lm0_arm):     @ r0=CP2 (d,c), r1=opcode
 call_gteDispatch:
     pop      {r4-r11,lr}
     b        gteDispatch
+    .ltorg
+
+@ MVMVA with the matrices 0..2 and any vector to add but FC. The sums have 32 bits; when one of three
+@ products leaves them with sf = 1, or 44 bits can overflow, gteMAC123f_arm does it again.
+@ in: r0=CP2 (d,c), r1 -> the matrix, r2,r3: V, r12 -> the vector to add, unless it is 0
+
+.macro mvmva_ir lm
+.if \lm
+    usat     r7, #15,r4
+    usat     r8, #15,r5
+    usat     r9, #15,r6
+.else
+    ssat     r7, #16,r4
+    ssat     r8, #16,r5
+    ssat     r9, #16,r6
+.endif
+.endm
+
+.macro mvmva sf cv lm
+    push     {r4-r10,lr}
+    ldmia    r1, {r4-r8}          @ MX12|MX11, MX21|MX13, MX23|MX22, MX32|MX31, MX33
+.if \sf
+    msr      CPSR_f, #0           @ clears Q
+.endif
+    smuad    r9, r4, r2           @ MX11 * vx + MX12 * vy
+    smultb   r10,r5, r2           @ MX21 * vx
+    smuad    lr, r7, r2           @ MX31 * vx + MX32 * vy
+    smlabb   r9, r5, r3, r9       @ MX13 * vz
+    smlabt   r10,r6, r2, r10      @ MX22 * vy
+    smlabb   lr, r8, r3, lr       @ MX33 * vz
+    smlatb   r10,r6, r3, r10      @ MX23 * vz
+.if \cv
+    ldmia    r12,{r4-r6}
+.endif
+.if \sf && \cv
+    add      r4, r4, r9, asr #12
+    add      r5, r5, r10,asr #12
+    add      r6, r6, lr, asr #12
+.elseif \sf
+    asr      r4, r9, #12
+    asr      r5, r10,#12
+    asr      r6, lr, #12
+.elseif \cv
+ F( msr      CPSR_f, #0      )
+ F( ssat     r7, #31,r4      )
+ F( ssat     r7, #31,r5      )
+ F( ssat     r7, #31,r6      )
+ F( mrs      r7, CPSR        )
+ F( tst      r7, #1<<27      )
+ F( bne      8f              )
+    add      r4, r9, r4, lsl #12
+    add      r5, r10,r5, lsl #12
+    add      r6, lr, r6, lsl #12
+.else
+    mov      r4, r9
+    mov      r5, r10
+    mov      r6, lr
+.endif
+.if \sf
+    mrs      r10,CPSR
+.endif
+    mvmva_ir \lm
+.if \sf
+#ifdef FLAGLESS
+    tst      r10,#1<<27
+    bne      8f
+#else
+    mrs      lr, CPSR
+    tst      lr, #1<<27
+    mov      lr, #0
+    bne      7f                   @ something is saturated
+#endif
+.else
+ F( mov      lr, #0          )
+ F( mvmva_flags              )
+.endif
+6:
+    add      r2, r0, #4*25
+    add      r3, r0, #4*9
+    stmia    r2, {r4-r6}          @ gteMAC123
+    stmia    r3, {r7-r9}          @ gteIR123
+ F( str      lr, [r0, #4*(32+31)] ) @ gteFLAG
+    pop      {r4-r10,pc}
+#ifndef FLAGLESS
+.if \sf
+7:
+    tst      r10,#1<<27
+.if \cv
+    ssateq   r10,#31,r4           @ a sum that left 44 bits is a large one here
+    cmpeq    r10,r4
+    ssateq   r10,#31,r5
+    cmpeq    r10,r5
+    ssateq   r10,#31,r6
+    cmpeq    r10,r6
+.endif
+    bne      8f
+    mvmva_flags
+    b        6b
+.endif
+#endif
+.if \sf F( || \cv )
+8:
+    mov      r4, #12*\sf
+.if \lm
+    ldr      r5, =gteMACtoIR_lm1_arm
+.else
+    ldr      r5, =gteMACtoIR_lm0_arm
+.endif
+.if \cv == 0
+    ldr      r12,=mvmva_zero
+.endif
+    b        mvmva_slow
+.endif
+.endm
+
+.macro mvmva_flags
+    cmp      r7, r4
+    orrne    lr, #(1<<31)|(1<<24)
+    cmp      r8, r5
+    orrne    lr, #1<<23
+    orrne    lr, #1<<31
+    cmp      r9, r6
+    orrne    lr, #1<<22           @ doesn't set (1<<31)
+.endm
+
+FUNCTION(gteMVMVA_sf1lm0_arm):
+    mvmva 1 1 0
+    .size    gteMVMVA_sf1lm0_arm, .-gteMVMVA_sf1lm0_arm
+FUNCTION(gteMVMVA_sf1cv3lm0_arm):
+    mvmva 1 0 0
+    .size    gteMVMVA_sf1cv3lm0_arm, .-gteMVMVA_sf1cv3lm0_arm
+FUNCTION(gteMVMVA_sf0lm0_arm):
+    mvmva 0 1 0
+    .size    gteMVMVA_sf0lm0_arm, .-gteMVMVA_sf0lm0_arm
+FUNCTION(gteMVMVA_sf0cv3lm0_arm):
+    mvmva 0 0 0
+    .size    gteMVMVA_sf0cv3lm0_arm, .-gteMVMVA_sf0cv3lm0_arm
+FUNCTION(gteMVMVA_sf1lm1_arm):
+    mvmva 1 1 1
+    .size    gteMVMVA_sf1lm1_arm, .-gteMVMVA_sf1lm1_arm
+FUNCTION(gteMVMVA_sf1cv3lm1_arm):
+    mvmva 1 0 1
+    .size    gteMVMVA_sf1cv3lm1_arm, .-gteMVMVA_sf1cv3lm1_arm
+FUNCTION(gteMVMVA_sf0lm1_arm):
+    mvmva 0 1 1
+    .size    gteMVMVA_sf0lm1_arm, .-gteMVMVA_sf0lm1_arm
+FUNCTION(gteMVMVA_sf0cv3lm1_arm):
+    mvmva 0 0 1
+    .size    gteMVMVA_sf0cv3lm1_arm, .-gteMVMVA_sf0cv3lm1_arm
+
+mvmva_slow:                           @ r4: shift, r5: what makes IR of MAC
+    mov      r6, r0
+    mov      r7, r1
+    mov      r8, r12
+    mov      r9, r4
+    push     {r7-r10}
+    mov      r1, r2
+    asr      r2, r2, #16
+    bl       gteMAC123f_arm
+    add      sp, #4*4
+    movs     r1, r0
+    orrne    r1, #1<<31
+    mov      r0, r6
+    mov      r12,r5
+    pop      {r4-r10,lr}
+    bx       r12
+mvmva_zero:
+    .word    0, 0, 0
+    .ltorg
+
+FUNCTION(gteNCLIP_arm):               @ r0=CP2 (d,c)
+    ldr      r1, [r0, #4*12]      @ gteSXY0
+    ldr      r2, [r0, #4*13]      @ gteSXY1
+    ldr      r3, [r0, #4*14]      @ gteSXY2
+ F( msr      CPSR_f, #0      )    @ clears Q
+    smusdx   r12,r1, r2           @ SX0 * SY1 - SY0 * SX1
+    smlsdx   r12,r2, r3, r12      @ SX1 * SY2 - SY1 * SX2
+    smlsdx   r12,r3, r1, r12      @ SX2 * SY0 - SY2 * SX0
+ F( mrs      r2, CPSR        )
+ F( mov      r1, #0          )
+ F( tst      r2, #1<<27      )
+ F( bne      nclip_wide      )
+    str      r12,[r0, #4*24]      @ gteMAC0
+ F( str      r1, [r0, #4*(32+31)] ) @ gteFLAG
+    bx       lr
+    .size    gteNCLIP_arm, .-gteNCLIP_arm
+
+.macro avsz n
+    ldrsh    r1, [r0, #4*(32+26+\n)] @ gteZSF
+    ldrh     r2, [r0, #4*17]      @ gteSZ1
+    ldrh     r3, [r0, #4*18]
+    ldrh     r12,[r0, #4*19]
+    add      r2, r2, r3
+.if \n == 4
+    ldrh     r3, [r0, #4*16]      @ gteSZ0
+.endif
+    add      r2, r2, r12
+.if \n == 4
+    add      r2, r2, r3
+.endif
+    smull    r12,r3, r2, r1
+    lsr      r2, r12,#12
+    orr      r2, r2, r3, lsl #20
+    usat     r1, #16,r2
+    str      r12,[r0, #4*24]      @ gteMAC0
+    strh     r1, [r0, #4*7]       @ gteOTZ
+ F( cmp      r1, r2          )
+ F( mov      r1, #0          )
+ F( movne    r1, #1<<18      )
+ F( orrne    r1, #1<<31      )
+ F( cmp      r3, r12,asr #31 )
+ F( beq      1f              )
+ F( cmp      r3, #0          )
+ F( orrge    r1, #1<<16      )
+ F( orrlt    r1, #1<<15      )
+ F( orr      r1, #1<<31      )
+1:
+ F( str      r1, [r0, #4*(32+31)] ) @ gteFLAG
+    bx       lr
+.endm
+
+FUNCTION(gteAVSZ3_arm):               @ r0=CP2 (d,c)
+    avsz 3
+    .size    gteAVSZ3_arm, .-gteAVSZ3_arm
+
+FUNCTION(gteAVSZ4_arm):               @ r0=CP2 (d,c)
+    avsz 4
+    .size    gteAVSZ4_arm, .-gteAVSZ4_arm
 #endif
 
 // only single copy of the stuff until eof
 #if !defined(FLAGLESS) && !defined(WS)
 #ifdef HAVE_ARMV5
 
+#ifndef HAVE_ARMV6
 @ note: non-std calling convention used
 @ r0 = CP2 (d,c)  (must preserve)
 @ r1 = opcode in, flags out
@@ -1197,20 +1441,12 @@ FUNCTION(gteMVMVA_part_sf1_arm):
     lsl      r7, #12              @ expand to 64bit
     lsl      r8, #12
     lsl      r9, #12
-#ifdef HAVE_ARMV6
-    smlald   r7, r1, r6,  r4      @ r06l=MX11 * vx + r06h=MX12 * vy
-    mov      r6, r10, lsr #16
-    orr      r6, r6, r11, lsl #16
-    smlald   r8, r2, r6,  r4      @ r10h=MX21 * vx + r11l=MX22 * vy
-    smlald   r9, r3, r12, r4      @ r12l=MX31 * vx + r12h=MX32 * vy
-#else
     smlalbb  r7, r1, r6,  r4      @ r06l=MX11 * vx
     smlaltb  r8, r2, r10, r4      @ r10h=MX21 * vx
     smlalbb  r9, r3, r12, r4      @ r12l=MX31 * vx
     smlaltt  r7, r1, r6,  r4      @ r06h=MX12 * vy
     smlalbt  r8, r2, r11, r4      @ r11l=MX22 * vy
     smlaltt  r9, r3, r12, r4      @ r12h=MX32 * vy
-#endif
     smlalbb  r7, r1, r10, r5      @ r10l=MX13 * vz
     smlaltb  r8, r2, r11, r5      @ r11h=MX23 * vz
     smlalbb  r9, r3, r14, r5      @ r14l=MX33 * vz
@@ -1250,14 +1486,6 @@ FUNCTION(gteMVMVA_part_sf0_arm):
 
     mov      r1, r7, lsl #12
     mov      r2, r8, lsl #12
-#ifdef HAVE_ARMV6
-    mov      r7, r10, lsr #16
-    mov      r3, r9, lsl #12
-    orr      r7, r7, r11, lsl #16
-    smlad    r1, r6,  r4, r1      @ r06l-MX11 * vx + r06h-MX12 * vy
-    smlad    r2, r7,  r4, r2      @ r10h-MX21 * vx + r11l-MX22 * vy
-    smlad    r3, r12, r4, r3      @ r12l-MX31 * vx + r12h-MX32 * vy
-#else
     mov      r3, r9, lsl #12
     smlabb   r1, r6,  r4, r1      @ r06l=MX11 * vx
     smlatb   r2, r10, r4, r2      @ r10h=MX21 * vx
@@ -1265,7 +1493,6 @@ FUNCTION(gteMVMVA_part_sf0_arm):
     smlatt   r1, r6,  r4, r1      @ r06h=MX12 * vy
     smlabt   r2, r11, r4, r2      @ r11l=MX22 * vy
     smlatt   r3, r12, r4, r3      @ r12h=MX32 * vy
-#endif
     smlabb   r1, r10, r5, r1      @ r10l-MX13 * vz
     smlatb   r2, r11, r5, r2      @ r11h-MX23 * vz
     smlabb   r3, r14, r5, r3      @ r14l-MX33 * vz
@@ -1347,6 +1574,8 @@ call_gteMVMVA_generic:
     pop      {r0,r1,r11,lr}
     ldr      r1, [r0, #4*(32+31)] @ gteFLAG for gteMACtoIR
     bx       lr
+
+#endif // !HAVE_ARMV6
 
 @ r0 = CP2 (d,c)
 @ r1, r2, r3 = vx, vy, vz
@@ -1440,7 +1669,11 @@ FUNCTION(gteMAC123f_arm):
 
 #endif /* HAVE_ARMV5 */
 
+#ifdef HAVE_ARMV6
+nclip_wide:
+#else
 FUNCTION(gteNCLIP_arm): @ r0=CP2 (d,c),
+#endif
     push        {r4-r6,lr}
     ldrsh       r4, [r0, #4*12+2]
     ldrsh       r5, [r0, #4*13+2]
@@ -1472,7 +1705,9 @@ FUNCTION(gteNCLIP_arm): @ r0=CP2 (d,c),
     str         lr, [r0, #4*(32+31)] @ gteFLAG
 
     pop         {r4-r6,pc}
+#ifndef HAVE_ARMV6
     .size	gteNCLIP_arm, .-gteNCLIP_arm
+#endif
 
 #ifdef HAVE_ARMV6
 

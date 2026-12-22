@@ -2057,6 +2057,9 @@ static void c2op_call_rgb_func(void *func,int lm,int need_ir,int need_flags)
 
 #include "../gte_neon.h"
 #include "../gte_arm.h"
+#if defined(HAVE_ARMV6) && !defined(__ARM_NEON__)
+#define HAVE_GTE_ARMV6
+#endif
 
 static void c2op_assemble(struct compile_state *st, int i, const struct regstat *i_regs)
 {
@@ -2064,7 +2067,7 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
   u_int reglist_full = get_host_reglist(i_regs->regmap);
   u_int reglist = reglist_full & CALLER_SAVE_REGS;
   int need_flags = !(gte_unneeded[i+1] >> 63); // +1 because of how liveness detection works
-  gte_handler *handler;
+  gte_handler *handler, *c_handler;
 
   if (HACK_ENABLED(NDHACK_GTE_NO_FLAGS))
     need_flags = 0;
@@ -2072,6 +2075,7 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
   need_flags = 1;
 #endif
   handler = need_flags ? gteGetHandler(st->source[i]) : gteGetHandler_nf(st->source[i]);
+  c_handler = handler;
   if (handler) {
     int need_ir = (gte_unneeded[i+1] & 0xe00) != 0xe00;
     assem_debug("gte op %08x, unneeded %016llx, need_flags %d, need_ir %d\n",
@@ -2080,7 +2084,36 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
     int lm = (st->source[i] >> 10) & 1;
     switch(c2op) {
 #ifndef DRC_DBG
-#ifdef HAVE_ARMV5
+#ifdef HAVE_GTE_ARMV6
+      case GTEOP_MVMVA: {
+        #define H(x) { { gteMVMVA_##x##lm0_nf_arm, gteMVMVA_##x##lm0_arm }, \
+                       { gteMVMVA_##x##lm1_nf_arm, gteMVMVA_##x##lm1_arm } }
+        static gte_handler * const handlers[2][2][2][2] = { // shift, cv3, lm, need_flags
+          { H(sf0), H(sf0cv3) }, { H(sf1), H(sf1cv3) }
+        };
+        #undef H
+        int v  = (st->source[i] >> 15) & 3;
+        int cv = (st->source[i] >> 13) & 3;
+        int mx = (st->source[i] >> 17) & 3;
+        if (mx == 3 || cv == 2) // "bugged" mx/cv
+          goto do_handler;
+        c2op_prologue(st, c2op, i, i_regs, reglist);
+        /* r2,r3 = VXYZ(v) packed; r12 = &CV1(cv); r1 = &MX11(mx) */
+        if (v < 3)
+          emit_ldrd(v*8, 0, 2);
+        else {
+          emit_movzwl_indexed(4 *  9, 0, 2);  // gteIR
+          emit_movzwl_indexed(4 * 10, 0, 1);
+          emit_movzwl_indexed(4 * 11, 0, 3);
+          emit_orrshl_imm(1, 16, 2);
+        }
+        if (cv != 3)
+          emit_addimm(0, 32*4 + (cv*8+5)*4, 12);
+        emit_addimm(0, 32*4 + mx*8*4, 1);
+        emit_far_call(handlers[shift][cv == 3][lm][need_flags]);
+        break;
+      }
+#elif defined(HAVE_ARMV5)
       case GTEOP_MVMVA: {
         int v  = (st->source[i] >> 15) & 3;
         int cv = (st->source[i] >> 13) & 3;
@@ -2111,7 +2144,7 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
           c2op_call_MACtoIR(lm, need_flags, fm_preset_r1); // r1 from gteMVMVA_part_*
         break;
       }
-#endif // HAVE_ARMV5
+#endif
       case GTEOP_RTPS:
         // the asm projection knows no multiplier but 16:9 (X times 3/4); others go to C
         if (shift && !lm && g_gte_fx_q12 == 4096 && g_gte_fy_q12 == 4096) {
@@ -2140,10 +2173,22 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
           handler = need_flags ? gteRTPT_sf1lm0_ws_arm : gteRTPT_sf1lm0_ws_nf_arm;
 #endif
         goto do_handler;
+#ifdef HAVE_GTE_ARMV6
+      case GTEOP_NCLIP:
+        handler = need_flags ? gteNCLIP_arm : gteNCLIP_nf_arm;
+        goto do_handler;
+      case GTEOP_AVSZ3:
+        handler = need_flags ? gteAVSZ3_arm : gteAVSZ3_nf_arm;
+        goto do_handler;
+      case GTEOP_AVSZ4:
+        handler = need_flags ? gteAVSZ4_arm : gteAVSZ4_nf_arm;
+        goto do_handler;
+#else
       case GTEOP_NCLIP:
         if (need_flags)
           handler = gteNCLIP_arm;
         goto do_handler;
+#endif
       case GTEOP_OP:
         c2op_prologue(st,c2op,i,i_regs,reglist);
         emit_far_call(shift?gteOP_part_shift:gteOP_part_noshift);
@@ -2152,7 +2197,7 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
           c2op_call_MACtoIR(lm, need_flags, fm_zero);
         }
         break;
-#if defined(HAVE_ARMV6) && !defined(__ARM_NEON__)
+#ifdef HAVE_GTE_ARMV6
       case GTEOP_NCCS:
         if (shift && lm)
           handler = need_flags ? gteNCCS_sf1lm1_arm : gteNCCS_sf1lm1_nf_arm;
@@ -2167,7 +2212,7 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
         goto do_handler;
 #endif
       case GTEOP_DPCS:
-#if defined(HAVE_ARMV6) && !defined(__ARM_NEON__)
+#ifdef HAVE_GTE_ARMV6
         if (shift && !lm) {
           handler = need_flags ? gteDPCS_sf1lm0_arm : gteDPCS_sf1lm0_nf_arm;
           goto do_handler;
@@ -2201,7 +2246,8 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
 #endif
       default:
         c2op_prologue(st,c2op,i,i_regs,reglist);
-        emit_movimm(st->source[i],1); // opcode
+        if (handler == c_handler) // the others know it
+          emit_movimm(st->source[i],1); // opcode
         //emit_writeword(1,&psxRegs.code);
         emit_far_call(handler);
         break;

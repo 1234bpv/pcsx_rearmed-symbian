@@ -471,6 +471,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
     unai_checker = 0;
   }
 
+next_packet:
   for (; list < list_end; list += 1 + len)
   {
     cmd = le32_to_u32(*list) >> 24;
@@ -1027,6 +1028,15 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
       }
     }
 #endif
+  }
+
+  if (gpu.chain.active && list == list_end) {
+    le32_t *next = (le32_t *)gpu_next_packet();
+    if (next) {
+      list = list_start = next;
+      list_end = list + gpu.chain.len;
+      goto next_packet;
+    }
   }
 
 breakloop:

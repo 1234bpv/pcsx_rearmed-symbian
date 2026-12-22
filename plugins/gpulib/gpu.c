@@ -1107,6 +1107,50 @@ static uint32_t *skip_empty_entries(uint32_t *rambase, uint32_t *list,
 }
 #endif
 
+uint32_t *gpu_next_packet(void)
+{
+  uint32_t *rambase = gpu.chain.rambase, *list;
+  uint32_t addr = gpu.chain.addr, ld_addr = gpu.chain.ld_addr, word, cmd;
+  int count = gpu.chain.count, ld_count = gpu.chain.ld_count;
+  int len, cycles = 0;
+
+  // Same steps as in GPUdmaChain(), which goes on from the packet before if this returns NULL.
+  do {
+    int first, max;
+    if (addr == ld_addr)
+      return NULL;
+    if (count == ld_count) {
+      ld_addr = addr;
+      ld_count *= 2;
+    }
+    count++;
+    if (addr & 0x800000)
+      return NULL;
+    list = rambase + (addr & 0x1fffff) / 4;
+    first = count, max = ld_count - count;
+    list = skip_empty_entries(rambase, list, ld_addr, &max);
+    word = LE32TOH(list[0]);
+    count = ld_count - max;
+    len = word >> 24;
+    addr = word & 0xffffff;
+    cycles += (count - first) * 10 + 10;
+  } while (!len);
+
+  // Changes of the drawing area need check_draw_to_display().
+  cmd = LE32TOH(list[1]) >> 24;
+  if ((cmd >> 5) - 1u >= 3u && cmd != 0xe1 && cmd != 0xe2 && cmd != 0xe6)
+    return NULL;
+
+  gpu.chain.list = list;
+  gpu.chain.len = len;
+  gpu.chain.addr = addr;
+  gpu.chain.ld_addr = ld_addr;
+  gpu.chain.count = count;
+  gpu.chain.ld_count = ld_count;
+  gpu.chain_cycles_sum += cycles + 5 + len;
+  return list + 1;
+}
+
 long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
   uint32_t *progress_addr, int32_t *cycles_last_cmd)
 {
@@ -1164,9 +1208,25 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
           && !gpu_async_enabled(&gpu)) {
         // Mostly a packet is one primitive, for the renderer.
         uint32_t old_e3 = gpu.ex_regs[3];
-        int cmd;
-        left -= renderer_do_cmd_list(list + 1, len, gpu.ex_regs,
-                  &gpu.chain_cycles_sum, &gpu.chain_cycles_last, &cmd);
+        int cmd, done;
+        gpu.chain.rambase = rambase;
+        gpu.chain.list = list;
+        gpu.chain.len = len;
+        gpu.chain.addr = addr;
+        gpu.chain.ld_addr = ld_addr;
+        gpu.chain.count = count;
+        gpu.chain.ld_count = ld_count;
+        gpu.chain.active = !progress_addr;
+        done = renderer_do_cmd_list(list + 1, len, gpu.ex_regs,
+                 &gpu.chain_cycles_sum, &gpu.chain_cycles_last, &cmd);
+        gpu.chain.active = 0;
+        list = gpu.chain.list;
+        len = gpu.chain.len;
+        addr = gpu.chain.addr;
+        ld_addr = gpu.chain.ld_addr;
+        count = gpu.chain.count;
+        ld_count = gpu.chain.ld_count;
+        left = len - done;
         if (unlikely(old_e3 != gpu.ex_regs[3]))
           check_draw_to_display(&gpu);
         gpu.state.fb_dirty_display_area |= gpu.state.draw_display_intersect;

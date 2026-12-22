@@ -66,8 +66,8 @@ struct psx_gpu_screen {
   short src_x, src_y;
 };
 
-// Every packet of a display list needs dma.h..chain_cycles_last, ex_regs and the two groups of
-// bits between state and frameskip: each of the three in one cache line.
+// Every packet of a display list needs dma.h..chain_cycles_last, ex_regs and chain: each in one
+// cache line, as are the bits at the end of state and at the start of frameskip.
 struct psx_gpu {
   uint32_t regs[16];
   uint16_t *vram;
@@ -80,6 +80,14 @@ struct psx_gpu {
   uint32_t status;
   int chain_cycles_sum, chain_cycles_last;
   uint32_t ex_regs[8];  // in native endian
+  struct {
+    uint32_t *rambase, *list;      // the packet being drawn
+    int len;
+    uint32_t addr;                 // of the next one
+    uint32_t ld_addr;              // loop detection
+    int count, ld_count;
+    int active;                    // may the renderer go on by itself?
+  } chain;
   struct psx_gpu_screen screen;
   uint32_t zero;
   struct {
@@ -146,6 +154,9 @@ struct rearmed_cbs;
 // ex_regs: renderer should write Ex values for gpulib, never use them itself
 int  renderer_do_cmd_list(uint32_t *list, int count, uint32_t *ex_regs,
 	int *cycles_sum, int *cycles_last, int *last_cmd);
+
+// The next packet of the display list if it is for the renderer as well: its data, gpu.chain.len words.
+uint32_t *gpu_next_packet(void);
 
 int  renderer_init(void);
 void renderer_finish(void);

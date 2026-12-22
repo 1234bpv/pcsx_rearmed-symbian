@@ -421,7 +421,8 @@ unsigned int g_s2_links;                                            // ndrc_patc
 // into every slow stub, which is too costly to leave on for the time profile.
 int ndrc_s2_d1;
 // 0: scratchpad accesses take the slow stubs, as before the direct path.
-int ndrc_scratch = 1;
+// 1: direct path, but a pointer is not followed through loads and additions.
+int ndrc_scratch = 2;
 unsigned int g_s2_slow[2][6];
 
 void ndrc_s2_slow_count(u_int addr, u_int is_write)
@@ -4766,6 +4767,80 @@ static void speculate_mov_weak(int rs,int rt)
   }
 }
 
+static int is_likely_ptr(u_int a)
+{
+  return a - 0x80000000u < 0x800000u || a - 0x1f800000u < 0x400u;
+}
+
+// The block starts with the current values, so most of what it computes from them is known.
+static int speculate_result(int i)
+{
+  int rs1 = dops[i].rs1, rs2 = dops[i].rs2, rt = dops[i].rt1, base = rs1;
+  u_int known = smrv_strong | smrv_weak | 1, imm = cinfo[i].imm, a, b, v;
+#ifdef PS1_STAGE2_PROFILE
+  if (ndrc_scratch < 2)
+    return 0;
+#endif
+  if (rt == 0 || rt >= 32 || rs1 >= 32 || !((known >> rs1) & 1))
+    return 0;
+  a = ndrc_smrv_regs[rs1];
+  switch (dops[i].itype) {
+  case ALU:
+    if (rs2 >= 32 || !((known >> rs2) & 1))
+      return 0;
+    b = ndrc_smrv_regs[rs2];
+    switch (dops[i].opcode2) {
+      case 0x20: // ADD
+      case 0x21: v = a + b; break; // ADDU
+      case 0x25: v = a | b; break; // OR
+      default: return 0;
+    }
+    if (!is_likely_ptr(a) && is_likely_ptr(b))
+      base = rs2;
+    if (!is_likely_ptr(v))
+      v = ndrc_smrv_regs[base];
+    break;
+  case IMM16:
+    switch (dops[i].opcode) {
+      case 0x08: // ADDI
+      case 0x09: v = a + imm; break; // ADDIU
+      case 0x0d: v = a | imm; break; // ORI
+      case 0x0f: v = imm << 16; break; // LUI
+      default: return 0;
+    }
+    break;
+  case SHIFTIMM:
+    switch (dops[i].opcode2) {
+      case 0x00: v = a << imm; break; // SLL
+      case 0x02: v = a >> imm; break; // SRL
+      case 0x03: v = (int)a >> imm; break; // SRA
+      default: return 0;
+    }
+    break;
+  case LOAD:
+    // a pointer in memory most likely points there already
+    a += imm;
+    if (dops[i].opcode != 0x23 || (a & 3) || !is_likely_ptr(a)) // LW
+      return 0;
+    v = *(u_int *)(a >= 0x80000000u ? psxRegs.ptrs.psxM + (a & 0x1ffffc)
+      : psxRegs.ptrs.psxH + (a & 0x3fc));
+    // the check made for an address without bit 31 suits the others too
+    if (!is_likely_ptr(v) && v - 0x10000u >= 0x1f0000u)
+      return 0;
+    break;
+  default:
+    return 0;
+  }
+  if (((smrv_strong >> base) & 1) && dops[i].itype != LOAD)
+    speculate_mov(base, rt);
+  else {
+    speculate_mov_weak(base, rt);
+    smrv_strong_next &= ~(1u << rt);
+  }
+  ndrc_smrv_regs[rt] = v;
+  return 1;
+}
+
 static void speculate_register_values(struct compile_state *st, int i)
 {
   if(i==0) {
@@ -4778,6 +4853,8 @@ static void speculate_register_values(struct compile_state *st, int i)
   smrv_weak=smrv_weak_next;
   switch(dops[i].itype) {
     case ALU:
+      if (speculate_result(i))
+        break;
       if     ((smrv_strong>>dops[i].rs1)&1) speculate_mov(dops[i].rs1,dops[i].rt1);
       else if((smrv_strong>>dops[i].rs2)&1) speculate_mov(dops[i].rs2,dops[i].rt1);
       else if((smrv_weak>>dops[i].rs1)&1) speculate_mov_weak(dops[i].rs1,dops[i].rt1);
@@ -4792,6 +4869,8 @@ static void speculate_register_values(struct compile_state *st, int i)
       smrv_weak_next&=~(1<<dops[i].rt1);
       // fallthrough
     case IMM16:
+      if (speculate_result(i))
+        break;
       if(dops[i].rt1&&is_const(&regs[i],dops[i].rt1)) {
         int hr = get_reg_w(regs[i].regmap, dops[i].rt1);
         u_int value;
@@ -4814,6 +4893,8 @@ static void speculate_register_values(struct compile_state *st, int i)
         smrv_strong_next|=1<<dops[i].rt1;
         break;
       }
+      if (speculate_result(i))
+        break;
       // fallthrough
     case SHIFT:
     case LOADLR:

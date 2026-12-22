@@ -66,33 +66,23 @@ struct psx_gpu_screen {
   short src_x, src_y;
 };
 
+// Every packet of a display list needs dma.h..chain_cycles_last, ex_regs and the two groups of
+// bits between state and frameskip: each of the three in one cache line.
 struct psx_gpu {
   uint32_t regs[16];
   uint16_t *vram;
-  uint32_t status;
   uint32_t gp0;
-  uint32_t ex_regs[8];  // in native endian
-  struct psx_gpu_screen screen;
   struct {
     int x, y, w, h;
     short int offset, is_read;
-  } dma, dma_start;
+  } dma_start, dma;
   int cmd_len;
+  uint32_t status;
+  int chain_cycles_sum, chain_cycles_last;
+  uint32_t ex_regs[8];  // in native endian
+  struct psx_gpu_screen screen;
   uint32_t zero;
   struct {
-    uint32_t fb_dirty:1;
-    uint32_t fb_dirty_display_area:1;
-    uint32_t draw_display_intersect:1;
-    uint32_t old_interlace:1;
-    uint32_t allow_interlace:2;
-    uint32_t blanked:1;
-    uint32_t use_alternative_flip:1;
-    uint32_t enhancement_enable:1;
-    uint32_t enhancement_active:1;
-    uint32_t enhancement_was_active:1;
-    uint32_t downscale_enable:1;
-    uint32_t dims_changed:1;
-    uint32_t show_overscan:2;
     uint32_t *frame_count;
     uint32_t *hcnt; /* hsync count */
     struct {
@@ -109,6 +99,19 @@ struct psx_gpu {
     short screen_centering_x;
     short screen_centering_y;
     int screen_centering_h_adj;
+    uint32_t fb_dirty:1;
+    uint32_t fb_dirty_display_area:1;
+    uint32_t draw_display_intersect:1;
+    uint32_t old_interlace:1;
+    uint32_t allow_interlace:2;
+    uint32_t blanked:1;
+    uint32_t use_alternative_flip:1;
+    uint32_t enhancement_enable:1;
+    uint32_t enhancement_active:1;
+    uint32_t enhancement_was_active:1;
+    uint32_t downscale_enable:1;
+    uint32_t dims_changed:1;
+    uint32_t show_overscan:2;
   } state;
   struct {
     int32_t set:3; /* -1 auto, 0 off, 1-3 fixed */

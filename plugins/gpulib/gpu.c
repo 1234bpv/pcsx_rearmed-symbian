@@ -29,7 +29,7 @@
 //#define log_io gpu_log
 #define log_io(...)
 
-struct psx_gpu gpu;
+struct psx_gpu gpu __attribute__((aligned(32)));
 
 // diagnostic draw counters (symbian bios-boot investigation)
 unsigned int g_gpulibWriteData, g_gpulibWriteDataMem, g_gpulibDmaChain;
@@ -1063,8 +1063,9 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
 {
   uint32_t addr, *list, ld_addr, word;
   int len, left, count, ld_count = 32;
-  int cpu_cycles_sum = 0;
-  int cpu_cycles_last = 0;
+
+  // Not on the stack: a store does not bring its line into the cache.
+  gpu.chain_cycles_sum = gpu.chain_cycles_last = 0;
 
   GPU_DIAG(g_gpulibDmaChain++;)
   GPU_DIAG(const unsigned int _rt0 = ndrc_symbian_fastcount();)
@@ -1085,18 +1086,18 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
       list = skip_empty_entries(rambase, list, ld_addr, &max);
       word = LE32TOH(list[0]);
       count = ld_count - max;
-      cpu_cycles_sum += (count - first) * 10;
+      gpu.chain_cycles_sum += (count - first) * 10;
     }
     len = word >> 24;
     addr = word & 0xffffff;
     preload(rambase + (addr & 0x1fffff) / 4);
 
-    cpu_cycles_sum += 10;
+    gpu.chain_cycles_sum += 10;
     if (len > 0)
-      cpu_cycles_sum += 5 + len;
+      gpu.chain_cycles_sum += 5 + len;
 
     log_io(&gpu, ".chain %08lx #%d+%d %u+%u\n",
-      (long)(list - rambase) * 4, len, gpu.cmd_len, cpu_cycles_sum, cpu_cycles_last);
+      (long)(list - rambase) * 4, len, gpu.cmd_len, gpu.chain_cycles_sum, gpu.chain_cycles_last);
     if (unlikely(gpu.cmd_len > 0)) {
       if (gpu.cmd_len + len > ARRAY_SIZE(gpu.cmd_buffer)) {
         log_anomaly(&gpu, "cmd_buffer overflow, likely garbage commands\n");
@@ -1109,7 +1110,7 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
     }
 
     if (len) {
-      left = do_cmd_buffer(&gpu, list + 1, len, &cpu_cycles_sum, &cpu_cycles_last);
+      left = do_cmd_buffer(&gpu, list + 1, len, &gpu.chain_cycles_sum, &gpu.chain_cycles_last);
       if (left) {
         memcpy(gpu.cmd_buffer, list + 1 + len - left, left * 4);
         gpu.cmd_len = left;
@@ -1120,8 +1121,8 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
     if (progress_addr) {
       // hack for bios boot logo race (must be not too fast or too slow)
       if (gpu.status & PSX_GPU_STATUS_DHEIGHT)
-        cpu_cycles_sum += 5;
-      if (cpu_cycles_sum > 512)
+        gpu.chain_cycles_sum += 5;
+      if (gpu.chain_cycles_sum > 512)
         break;
     }
     if (addr == ld_addr) {
@@ -1136,17 +1137,17 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
 
   sync_ecmds_status_bits(&gpu);
 
-  //printf(" -> %d %d\n", cpu_cycles_sum, cpu_cycles_last);
+  //printf(" -> %d %d\n", gpu.chain_cycles_sum, gpu.chain_cycles_last);
   gpu.state.last_list.frame = *gpu.state.frame_count;
   gpu.state.last_list.hcnt = *gpu.state.hcnt;
-  gpu.state.last_list.cycles = cpu_cycles_sum + cpu_cycles_last;
+  gpu.state.last_list.cycles = gpu.chain_cycles_sum + gpu.chain_cycles_last;
   gpu.state.last_list.addr = start_addr;
 
   if (progress_addr)
     *progress_addr = addr;
-  *cycles_last_cmd = cpu_cycles_last;
+  *cycles_last_cmd = gpu.chain_cycles_last;
   GPU_DIAG(g_gpulibRenderTicks += (unsigned int)(ndrc_symbian_fastcount() - _rt0);)
-  return cpu_cycles_sum;
+  return gpu.chain_cycles_sum;
 }
 
 void GPUreadDataMem(uint32_t *mem, int count)

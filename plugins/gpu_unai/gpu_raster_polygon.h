@@ -247,7 +247,22 @@ static struct PolySplit {
 	u32 clut[8];
 	u32 key, unused[7];
 } polySplits[16] __attribute__((aligned(32)));
-static u32 polyClutAge = 0x10000;  // in the top halfword
+
+typedef void (*PolyRowsFn)(void *);
+enum { POLY_SPANS, POLY_PLAIN, POLY_4BPP_LIT, POLY_4BPP, POLY_4BPP_G, POLY_8BPP_LIT, POLY_8BPP };
+struct PolySpanKind {
+	PP span;
+	PolyRowsFn rows;
+	u16 key;           // number of the driver + 1
+	u8 source, setup;  // setup: triangles in assembler
+};
+// What every polygon needs, in one cache line.
+static struct {
+	PolySpanKind now;
+	u32 clutAge;  // in the top halfword
+	u32 unused[4];
+	PolySpanKind seen[8];
+} polyHot __attribute__((aligned(32))) = { { 0, 0, 0, 0, 0 }, 0x10000 };
 #define POLY_CLUT_CHECK 0xffff     // no key: compare the colours every time
 
 // 256 entries are too many to compare or to light ahead: the key is the CLUT
@@ -269,7 +284,6 @@ static struct {
 	le16_t *vram; void (*rowLoop)(void *);
 	u32 pad[3], scratch[10];
 } polyRows __attribute__((aligned(32)));
-typedef void (*PolyRowsFn)(void *);
 
 #ifndef PS1_NO_DIAG
 int unai_lit = 127;  // flat: 1 - 4bpp, 2 - 8bpp; Gouraud: 4 - 4bpp, 8 - 8bpp; 16 - untextured; 32 - 4bpp blend 1..3; 64 - set-up
@@ -291,7 +305,7 @@ static bool polyClutRead(u32 *copy, u32 &key, u32 place, bool changed)
 	u32 diff = changed;
 	for (int i = 0; i < 8; i++)
 		diff |= copy[i] ^ src[i];
-	key = polyClutDrawn((place & 63) << 4, place >> 6, 16) ? POLY_CLUT_CHECK : place | polyClutAge;
+	key = polyClutDrawn((place & 63) << 4, place >> 6, 16) ? POLY_CLUT_CHECK : place | polyHot.clutAge;
 	if (!diff)
 		return false;
 	for (int i = 0; i < 8; i++)
@@ -321,7 +335,7 @@ static noinline void polyClutSplit(PolySplit &c, u32 place)
 static inline void polyRows4(u32 place, u32 light)
 {
 	PolyClut &c = polyCluts[(place ^ place >> 6 ^ light >> 3 ^ light >> 14) & 31];
-	if (c.key != (place | polyClutAge) || c.light != light)
+	if (c.key != (place | polyHot.clutAge) || c.light != light)
 		polyClutLight(c, place, light);
 	polyRows.entries = c.entries;
 	polyRows.mask = gpu_unai.inn.mask_v00u & ~7;  // u bits 0..2 select within a word
@@ -330,17 +344,17 @@ static inline void polyRows4(u32 place, u32 light)
 static inline void polyRows4G(u32 place)
 {
 	PolySplit &c = polySplits[(place ^ place >> 6) & 15];
-	if (c.key != (place | polyClutAge))
+	if (c.key != (place | polyHot.clutAge))
 		polyClutSplit(c, place);
 	polyRows.entries = c.entries;
 }
 
-static PolyRowsFn polyRows8(const le16_t *clut, u32 light)
+static bool polyRows8(const le16_t *clut, u32 light)
 {
 	const int pos = clut - (const le16_t *)gpu_unai.vram;
 	const int x = pos & (FRAME_WIDTH - 1), y = pos / FRAME_WIDTH;
 	if (x > FRAME_WIDTH - 256 || polyClutDrawn(x, y, 256))
-		return NULL;
+		return false;
 	if (polyLit8.clut != clut || polyLit8.light != light) {
 		memset(polyLit8.entries, 0, sizeof(polyLit8.entries));
 		polyLit8.clut = clut;
@@ -349,58 +363,78 @@ static PolyRowsFn polyRows8(const le16_t *clut, u32 light)
 	polyRows.entries = polyLit8.entries;
 	polyRows.clut = clut;
 	polyRows.light = light;
-	return poly_8bp_rows_std_asm;
+	return true;
 }
 
-// The row loop that draws the same as this span driver, or NULL.
-static PolyRowsFn polyRowsFor(PP span)
+static noinline void polySpanKind(u32 driver)
 {
-	static const struct { u8 driver, lit; } kinds[] = {
-		{ 0x00, 16 }, { 0x81, 16 },
-		{ 0x21, 1 }, { 0x20, 1 }, { 0x23, 1 }, { 0x22, 1 }, { 0x2b, 32 }, { 0x2a, 32 },
-		{ 0x33, 32 }, { 0x32, 32 }, { 0x3b, 32 }, { 0x3a, 32 },
-		{ 0xa1, 4 }, { 0xa3, 4 }, { 0xab, 32 }, { 0xb3, 32 }, { 0xbb, 32 }, { 0x41, 2 }, { 0x40, 2 }, { 0xc1, 8 }
+	static const struct { u8 driver, lit, source; PolyRowsFn rows; } kinds[] = {
+		{ 0x00, 16, POLY_PLAIN, poly_utx_rows_std_asm },
+		{ 0x81, 16, POLY_PLAIN, poly_utx_g_rows_std_asm },
+		{ 0x21, 1, POLY_4BPP_LIT, poly_4bp_rows_std_asm },
+		{ 0x20, 1, POLY_4BPP, poly_4bp_rows_std_asm },
+		{ 0x23, 1, POLY_4BPP_LIT, poly_4bp_rows_st0_asm },
+		{ 0x22, 1, POLY_4BPP, poly_4bp_rows_st0_asm },
+		{ 0x2b, 32, POLY_4BPP_LIT, poly_4bp_rows_st1_asm },
+		{ 0x2a, 32, POLY_4BPP, poly_4bp_rows_st1_asm },
+		{ 0x33, 32, POLY_4BPP_LIT, poly_4bp_rows_st2_asm },
+		{ 0x32, 32, POLY_4BPP, poly_4bp_rows_st2_asm },
+		{ 0x3b, 32, POLY_4BPP_LIT, poly_4bp_rows_st3_asm },
+		{ 0x3a, 32, POLY_4BPP, poly_4bp_rows_st3_asm },
+		{ 0xa1, 4, POLY_4BPP_G, poly_4bp_g_rows_std_asm },
+		{ 0xa3, 4, POLY_4BPP_G, poly_4bp_g_rows_st0_asm },
+		{ 0xab, 32, POLY_4BPP_G, poly_4bp_g_rows_st1_asm },
+		{ 0xb3, 32, POLY_4BPP_G, poly_4bp_g_rows_st2_asm },
+		{ 0xbb, 32, POLY_4BPP_G, poly_4bp_g_rows_st3_asm },
+		{ 0x41, 2, POLY_8BPP_LIT, poly_8bp_rows_std_asm },
+		{ 0x40, 2, POLY_8BPP, poly_8bp_l0_rows_std_asm },
+		{ 0xc1, 8, POLY_8BPP, poly_8bp_g_rows_std_asm },
 	};
-	const int count = sizeof(kinds) / sizeof(kinds[0]);
-	static PP last;
-	static int kind = count;
+	PolySpanKind &c = polyHot.seen[(driver ^ driver >> 3 ^ driver >> 5) & 7];
+	if (c.key != driver + 1) {
+		c.key = driver + 1;
+		c.span = gpuPolySpanDrivers[driver];
+		c.rows = NULL;
+		c.source = POLY_SPANS;
+		c.setup = (unai_lit & 64) != 0;
+		for (unsigned i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
+			if (c.span == gpuPolySpanDrivers[kinds[i].driver] && (kinds[i].lit & unai_lit)) {
+				c.rows = kinds[i].rows;
+				c.source = kinds[i].source;
+				break;
+			}
+	}
+	polyHot.now = c;
+}
+
+static inline PP polySpanDriver(u32 driver)
+{
+	if (unai_checker == 1)
+		return gpuPolySpanDriversChecker[driver];
+	if (polyHot.now.key != driver + 1)
+		polySpanKind(driver);
+	return polyHot.now.span;
+}
+
+// The row loop that draws the same as the driver given out last, or NULL.
+static PolyRowsFn polyRowsFor()
+{
 	const le16_t *const clut = gpu_unai.inn.CBA;
 	const u32 place = (clut - (const le16_t *)gpu_unai.vram) >> 4;
-	const u32 light = gpu_unai.inn.bgr0888 & 0xffffff, neutral = 0x808080;
-
-	if (span != last) {
-		last = span;
-		for (kind = 0; kind < count; kind++)
-			if (span == gpuPolySpanDrivers[kinds[kind].driver])
-				break;
-	}
-	if (kind == count || !(unai_lit & kinds[kind].lit))
-		return NULL;
+	const u32 light = gpu_unai.inn.bgr0888 & 0xffffff;
+	const PolyRowsFn rows = polyHot.now.rows;
 
 	polyRows.src = gpu_unai.inn.TBA;
 	polyRows.mask = gpu_unai.inn.mask_v00u;
-	switch (kinds[kind].driver) {
-	case 0x00: polyRows.light = gpu_unai.inn.PixelData; return poly_utx_rows_std_asm;
-	case 0x81: return poly_utx_g_rows_std_asm;
-	case 0x21: polyRows4(place, light); return poly_4bp_rows_std_asm;
-	case 0x20: polyRows4(place, neutral); return poly_4bp_rows_std_asm;
-	case 0x23: polyRows4(place, light); return poly_4bp_rows_st0_asm;
-	case 0x22: polyRows4(place, neutral); return poly_4bp_rows_st0_asm;
-	case 0x2b: polyRows4(place, light); return poly_4bp_rows_st1_asm;
-	case 0x2a: polyRows4(place, neutral); return poly_4bp_rows_st1_asm;
-	case 0x33: polyRows4(place, light); return poly_4bp_rows_st2_asm;
-	case 0x32: polyRows4(place, neutral); return poly_4bp_rows_st2_asm;
-	case 0x3b: polyRows4(place, light); return poly_4bp_rows_st3_asm;
-	case 0x3a: polyRows4(place, neutral); return poly_4bp_rows_st3_asm;
-	case 0xa1: polyRows4G(place); return poly_4bp_g_rows_std_asm;
-	case 0xa3: polyRows4G(place); return poly_4bp_g_rows_st0_asm;
-	case 0xab: polyRows4G(place); return poly_4bp_g_rows_st1_asm;
-	case 0xb3: polyRows4G(place); return poly_4bp_g_rows_st2_asm;
-	case 0xbb: polyRows4G(place); return poly_4bp_g_rows_st3_asm;
-	case 0x41: return polyRows8(clut, light);
-	case 0x40: polyRows.entries = (const u32 *)clut; return poly_8bp_l0_rows_std_asm;
-	default:   polyRows.entries = (const u32 *)clut; return poly_8bp_g_rows_std_asm;
+	switch (polyHot.now.source) {
+	case POLY_PLAIN:    polyRows.light = gpu_unai.inn.PixelData; break;
+	case POLY_4BPP_LIT: polyRows4(place, light); break;
+	case POLY_4BPP:     polyRows4(place, 0x808080); break;
+	case POLY_4BPP_G:   polyRows4G(place); break;
+	case POLY_8BPP_LIT: if (!polyRows8(clut, light)) return NULL; break;
+	case POLY_8BPP:     polyRows.entries = (const u32 *)clut; break;
 	}
+	return rows;
 }
 
 static inline s32 smmul(s32 a, s32 b)
@@ -601,7 +635,7 @@ static const PolyTriangleFn polyTriangle[4] = {
 	poly_triangle_asm, poly_triangle_t_asm, poly_triangle_g_asm, poly_triangle_gt_asm
 };
 
-static void polyRowsArea()
+static inline void polyRowsArea()
 {
 	polyRows.offset = (u32)gpu_unai.DrawingOffset[1] << 16 | (u16)gpu_unai.DrawingOffset[0];
 	polyRows.area_max = (u32)gpu_unai.DrawingArea[3] << 16 | (u16)gpu_unai.DrawingArea[2];
@@ -611,18 +645,14 @@ static void polyRowsArea()
 
 // False if there is no row loop for this polygon.
 template<bool TEX, bool GOURAUD>
-static bool polyRowsDraw(const PtrUnion packet, PP span, bool is_quad, PolyType ptype)
+static bool polyRowsDraw(const PtrUnion packet, bool is_quad, PolyType ptype)
 {
 	if (unai_checker == 1 || gpu_unai.inn.ilace_mask || gpu_unai_sw_off)
 		return false;
-#ifndef PS1_NO_DIAG
-	if (unai_dstFlat)
-		return false;
-#endif
 	if (gpu_unai.DrawingArea[0] >= gpu_unai.DrawingArea[2] ||
 	    gpu_unai.DrawingArea[1] >= gpu_unai.DrawingArea[3])
 		return false;
-	const PolyRowsFn rows = polyRowsFor(span);
+	const PolyRowsFn rows = polyRowsFor();
 	if (!rows)
 		return false;
 
@@ -631,7 +661,7 @@ static bool polyRowsDraw(const PtrUnion packet, PP span, bool is_quad, PolyType 
 	polyRows.xmin = gpu_unai.DrawingArea[0];
 	polyRows.xmax = gpu_unai.DrawingArea[2];
 	polyRows.stride = (FRAME_WIDTH * 2) << step;
-	if (!step && (unai_lit & 64)) {
+	if (!step && polyHot.now.setup) {
 		const PolyTriangleFn triangle = polyTriangle[GOURAUD * 2 + TEX];
 		polyRowsArea();
 		polyRows.rowLoop = rows;
@@ -649,8 +679,8 @@ static bool polyRowsDraw(const PtrUnion packet, PP span, bool is_quad, PolyType 
 static void polyClutsDrop()
 {
 	polyLit8.clut = NULL;
-	polyClutAge += 0x10000;
-	if (!polyClutAge) {  // the old keys would be valid again
+	polyHot.clutAge += 0x10000;
+	if (!polyHot.clutAge) {  // the old keys would be valid again
 		for (int i = 0; i < 32; i++)
 			polyCluts[i].key = POLY_CLUT_CHECK;
 		for (int i = 0; i < 16; i++)
@@ -659,6 +689,10 @@ static void polyClutsDrop()
 }
 #else
 static inline void polyClutsDrop() {}
+static inline PP polySpanDriver(u32 driver)
+{
+	return (unai_checker == 1 ? gpuPolySpanDriversChecker : gpuPolySpanDrivers)[driver];
+}
 #endif
 
 /*----------------------------------------------------------------------
@@ -672,7 +706,7 @@ void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 	// Set up bgr555 color to be used across calls in inner driver
 	gpu_unai.inn.PixelData = GPU_RGB16(le32_to_u32(packet.U4[0]));
 #ifdef POLY_ROWS_ASM
-	if (polyRowsDraw<false, false>(packet, gpuPolySpanDriver, is_quad, ptype))
+	if (polyRowsDraw<false, false>(packet, is_quad, ptype))
 		return;
 #endif
 
@@ -850,7 +884,7 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 	gpu_unai.inn.b8 = packet.U1[2];
 
 #ifdef POLY_ROWS_ASM
-	if (polyRowsDraw<true, false>(packet, gpuPolySpanDriver, is_quad, ptype))
+	if (polyRowsDraw<true, false>(packet, is_quad, ptype))
 		return;
 #endif
 	PolyVertex vbuf[4];
@@ -1199,7 +1233,7 @@ gpuDrawPolyG - Gouraud-shaded, untextured poly
 void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad)
 {
 #ifdef POLY_ROWS_ASM
-	if (polyRowsDraw<false, true>(packet, gpuPolySpanDriver, is_quad, POLYTYPE_G))
+	if (polyRowsDraw<false, true>(packet, is_quad, POLYTYPE_G))
 		return;
 #endif
 	PolyVertex vbuf[4];
@@ -1568,7 +1602,7 @@ gpuDrawPolyGT - Gouraud-shaded, textured poly
 void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad)
 {
 #ifdef POLY_ROWS_ASM
-	if (polyRowsDraw<true, true>(packet, gpuPolySpanDriver, is_quad, POLYTYPE_GT))
+	if (polyRowsDraw<true, true>(packet, is_quad, POLYTYPE_GT))
 		return;
 #endif
 	PolyVertex vbuf[4];

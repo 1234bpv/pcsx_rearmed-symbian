@@ -258,7 +258,7 @@ static struct {
 typedef void (*PolyRowsFn)(void *);
 
 #ifndef PS1_NO_DIAG
-int unai_lit = 63;  // flat: 1 - 4bpp, 2 - lit 8bpp; Gouraud: 4 - 4bpp, 8 - 8bpp; 16 - untextured; 32 - 4bpp blend 1
+int unai_lit = 63;  // flat: 1 - 4bpp, 2 - 8bpp; Gouraud: 4 - 4bpp, 8 - 8bpp; 16 - untextured; 32 - 4bpp blend 1
 #else
 static const int unai_lit = 63;
 #endif
@@ -331,7 +331,7 @@ static PolyRowsFn polyRowsFor(PP span)
 	static const struct { u8 driver, lit; } kinds[] = {
 		{ 0x00, 16 }, { 0x81, 16 },
 		{ 0x21, 1 }, { 0x20, 1 }, { 0x23, 1 }, { 0x22, 1 }, { 0x2b, 32 }, { 0x2a, 32 },
-		{ 0xa1, 4 }, { 0xa3, 4 }, { 0xab, 32 }, { 0x41, 2 }, { 0xc1, 8 }
+		{ 0xa1, 4 }, { 0xa3, 4 }, { 0xab, 32 }, { 0x41, 2 }, { 0x40, 2 }, { 0xc1, 8 }
 	};
 	const int count = sizeof(kinds) / sizeof(kinds[0]);
 	static PP last;
@@ -363,6 +363,7 @@ static PolyRowsFn polyRowsFor(PP span)
 	case 0xa3: return polyRows4G(clut, poly_4bp_g_rows_st0_asm);
 	case 0xab: return polyRows4G(clut, poly_4bp_g_rows_st1_asm);
 	case 0x41: return polyRows8(clut, light);
+	case 0x40: polyRows.entries = (const u32 *)clut; return poly_8bp_l0_rows_std_asm;
 	default:   polyRows.entries = (const u32 *)clut; return poly_8bp_g_rows_std_asm;
 	}
 }

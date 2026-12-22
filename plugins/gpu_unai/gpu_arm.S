@@ -1536,8 +1536,6 @@ FUNCTION(\name): @ (struct *rows)
     add     r1, r1, lr, lsl #1
     mov     r6, r6, lsl #10
     and     r7, r4, r6         @ masked u of the current pixel
-    add     r12,r1, r7, lsr #11
-    pld_    r12,#2048          @ next line
     and     r9, r10,r4, lsr #8
 0:
     ldr     lr, [r1, r7, lsr #11]
@@ -1564,7 +1562,41 @@ FUNCTION(\name): @ (struct *rows)
     b       90f
 
 10: @ use_vinc:
+    add     r12,r6, #1<<24
+    cmp     r12,#0xf8
     and     r9, r4, r6, lsl #10
+    bne     0f @ texture window
+
+    @ Without the mask there is a register to load the next texel into ahead of its use.
+    add     lr, lr, r9, lsr #12
+    ldr     r6, [r1, lr, lsl #1]
+5:
+    and     r9, r10,r4, lsr #8
+    add     r4, r4, r5
+    add     r7, r7, r8
+    and     r12,r11,r6, lsr r9
+    and     lr, r7, #0xff<<10
+    and     r9, r4, #0xf8<<10
+    add     lr, r1, lr, lsl #1
+    ldr     r12,[r3, r12, lsl #2]
+    ldr     r6, [lr, r9, lsr #11]
+    add     r0, r0, #2
+    tst     r12,r12
+.if \semit < 0
+    strhne  r12,[r0]
+.else
+    beq     3f
+    ldrhmi  lr, [r0]
+    bpl     2f
+    semitrans_ \semit, r12, lr, r9
+2:
+    strh    r12,[r0]
+3:
+.endif
+    cmp     r0, r2
+    bne     5b
+    b       90f
+
 0:
     add     lr, lr, r9, lsr #12
     ldr     lr, [r1, lr, lsl #1]
@@ -1616,8 +1648,6 @@ FUNCTION(poly_8bp_rows_std_asm): @ (struct *rows)
     @ no_vinc:
     add     r1, r1, r10,lsl #1
     mov     r6, r6, lsl #10
-    add     r12,r1, r9, lsr #10
-    pld_    r12,#2048          @ next line
 0:
     ldrb    r12,[r1, r9, lsr #10]
     add     r4, r4, r5
@@ -1682,6 +1712,52 @@ FUNCTION(poly_8bp_rows_std_asm): @ (struct *rows)
 21:
     cmp     lr, #1
     b       3b
+    poly_row_end_m
+    .cfi_endproc
+
+@ Unlit 8bpp reads the CLUT itself: in r3 instead of the entries.
+FUNCTION(poly_8bp_l0_rows_std_asm): @ (struct *rows)
+    .cfi_startproc
+    stmfd   sp!, {r0,r4-r11,lr}
+    .cfi_def_cfa_offset 4*10
+    .cfi_rel_offset lr, 4*9
+1:
+    poly_row_begin_m
+    tst     r8, r8
+    and     r10,r7, r6, lsr #(24-10)
+    and     r9, r4, r6, lsl #10
+    bne     10f @ use_vinc
+
+    @ no_vinc:
+    add     r1, r1, r10,lsl #1
+    mov     r6, r6, lsl #10
+0:
+    ldrb    r12,[r1, r9, lsr #10]
+    add     r4, r4, r5
+    and     r9, r4, r6
+    mov     r12,r12,lsl #1
+    ldrh    lr, [r3, r12]
+    add     r0, r0, #2
+    tst     lr, lr
+    strhne  lr, [r0]
+    cmp     r0, r2
+    bne     0b
+    b       90f
+
+10: @ use_vinc:
+    add     lr, r1, r10,lsl #1
+    ldrb    r12,[lr, r9, lsr #10]
+    add     r4, r4, r5
+    add     r7, r7, r8
+    mov     r12,r12,lsl #1
+    ldrh    lr, [r3, r12]
+    and     r10,r7, r6, lsr #(24-10)
+    and     r9, r4, r6, lsl #10
+    tst     lr, lr
+    add     r0, r0, #2
+    strhne  lr, [r0]
+    cmp     r0, r2
+    bne     10b
     poly_row_end_m
     .cfi_endproc
 
@@ -1773,25 +1849,33 @@ FUNCTION(poly_8bp_rows_std_asm): @ (struct *rows)
 .endm
 
 @ in: lr - texel byte, r4 - its u, r10, r11 - the colour steps when they are not in registers
-.macro poly_g_light_m bpp semit gr_inc b_inc
-.if \bpp == 4
+@ ahead: 1 - lr is already the CLUT offset (4bpp: with other bits around it) and u is stepped
+.macro poly_g_light_m bpp semit gr_inc b_inc ahead=0
+.if \bpp == 4 && !\ahead
     tst     r4, #1<<10
-    moveq   lr, lr, lsl #3
-    movne   lr, lr, lsr #1
-    and     lr, lr, #0x78
-    add     lr, r3, lr
-.else
-    mov     lr, lr, lsl #1
 .endif
     uxtb16  r12,r9, ror #8     @ g8|r8
     uadd16  r9, r9, \gr_inc
     uxtb    r10,r2, ror #8     @ b8
     uadd16  r2, r2, \b_inc
+.if !\ahead
     add     r4, r4, r5
 .if \bpp == 4
+    moveq   lr, lr, lsl #3
+    movne   lr, lr, lsr #1
+.else
+    mov     lr, lr, lsl #1
+.endif
+.endif
+.if \bpp == 4
+    and     lr, lr, #0x78
+    add     lr, r3, lr
     ldmia   lr, {r11,lr}
 .else
     ldrsh   lr, [r3, lr]
+.endif
+.if \ahead
+    ldrb    r6, [r6]           @ the next texel
 .endif
     add     r0, r0, #2
     tst     lr, lr
@@ -1826,7 +1910,11 @@ FUNCTION(poly_8bp_rows_std_asm): @ (struct *rows)
     strh    lr, [r0]
 3:
     cmp     r2, #1<<16
+.if \ahead
+    bhs     5b
+.else
     bhs     0b
+.endif
 .endm
 
 .macro poly_g_rows_asm_m name bpp semit
@@ -1861,6 +1949,42 @@ FUNCTION(\name): @ (struct *rows)
     b       90f
 
 10: @ use_vinc:
+    add     lr, r6, #1<<24
+    cmp     lr, #0xff
+    bne     0f @ texture window
+
+    @ Going down a texture misses the cache often. Without the mask there is a register
+    @ to load the next texel into while this pixel is being lit.
+    and     lr, r7, #0xff<<10
+    and     r12,r4, #0xff<<10
+    add     lr, r1, lr, lsl #1
+.if \bpp == 4
+    ldrb    r6, [lr, r12, lsr #11]
+.else
+    ldrb    r6, [lr, r12, lsr #10]
+.endif
+5:
+.if \bpp == 4
+    tst     r4, #1<<10
+    moveq   lr, r6, lsl #3
+    movne   lr, r6, lsr #1
+.else
+    mov     lr, r6, lsl #1
+.endif
+    add     r4, r4, r5
+    add     r7, r7, r8
+    and     r11,r7, #0xff<<10
+    and     r12,r4, #0xff<<10
+    add     r6, r1, r11,lsl #1
+.if \bpp == 4
+    add     r6, r6, r12,lsr #11
+.else
+    add     r6, r6, r12,lsr #10
+.endif
+    ldrd    r10,r11,[sp]       @ gr16_inc, b16_inc
+    poly_g_light_m \bpp, \semit, r10, r11, 1
+    b       90f
+
 0:
     and     lr, r7, r6, lsr #(24-10)
     and     r12,r4, r6, lsl #10

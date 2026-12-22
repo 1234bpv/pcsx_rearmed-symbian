@@ -397,6 +397,61 @@ void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 	} while (++cur_pass < total_passes);
 }
 
+// The draw counters live in the per-pixel spans, so that build keeps them.
+#if defined(HAVE_ARMV6) && defined(GPU_UNAI_ARM_ASM) && !defined(UNAI_DRAWSTATS)
+#define POLY_LIT_CLUT
+///////////////////////////////////////////////////////////////////////////////
+// Flat light is constant over a polygon, so light the 16 CLUT entries once
+//  instead of every pixel. Entries are 32-bit: a visible texel may light to 0.
+///////////////////////////////////////////////////////////////////////////////
+static struct {
+	u32 entries[16];
+	u32 clut[8];
+	u32 light;
+} polyLit __attribute__((aligned(32))) = { {0}, {0}, ~0u };
+
+#ifndef PS1_NO_DIAG
+int unai_lit = 1;
+#else
+static const int unai_lit = 1;
+#endif
+
+template<int CF>
+static void PolySpanLit(const gpu_unai_t &gpu_unai, le16_t *pDst, u32 count, s32 y)
+{
+#ifndef PS1_NO_DIAG
+	if (unai_dstFlat) pDst = unai_dstBuf;
+#endif
+	UNAI_CF_RECORD(CF, count, 1);
+	if (CF & 2) poly_4bp_lit_st0_asm(pDst, &gpu_unai.inn, count);
+	else        poly_4bp_lit_std_asm(pDst, &gpu_unai.inn, count);
+}
+
+// Returns the span to use. Skipping small polygons made no measurable difference.
+static PP polyLightClut(PP span, const le16_t *clut)
+{
+	const bool blend = span == gpuPolySpanDrivers[0x23];
+	if ((!blend && span != gpuPolySpanDrivers[0x21]) || !(unai_lit & 1))
+		return span;
+
+	const u32 *src = (const u32 *)clut;
+	const u32 light = gpu_unai.inn.bgr0888 & 0xffffff;
+	u32 diff = polyLit.light ^ light;
+	for (int i = 0; i < 8; i++)
+		diff |= polyLit.clut[i] ^ src[i];
+	if (diff) {
+		for (int i = 0; i < 8; i++)
+			polyLit.clut[i] = src[i];
+		polyLit.light = light;
+		clut16_light_asm(polyLit.entries, clut, light);
+	}
+	gpu_unai.inn.CBA = (le16_t *)polyLit.entries;
+	if (blend)
+		return PolySpanLit<0x23>;
+	return PolySpanLit<0x21>;
+}
+#endif
+
 /*----------------------------------------------------------------------
 gpuDrawPolyFT - Flat-shaded, textured poly
 ----------------------------------------------------------------------*/
@@ -410,6 +465,7 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 
 	PolyVertex vbuf[4];
 	polyInitVertexBuffer(vbuf, packet, ptype, is_quad);
+	le16_t *const clut = gpu_unai.inn.CBA;
 
 	int total_passes = is_quad ? 2 : 1;
 	int cur_pass = 0;
@@ -483,6 +539,11 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 		}
 #endif
 #endif
+		PP span = gpuPolySpanDriver;
+#ifdef POLY_LIT_CLUT
+		span = polyLightClut(span, clut);
+#endif
+
 		// Set u,v increments for inner driver
 		gpu_unai.inn.u_inc = du4;
 		gpu_unai.inn.v_inc = dv4;
@@ -740,10 +801,11 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 				if ((xb - xa) > 0) {
 					PRIMSTAT_SPAN(xb - xa);
 					if (!gpu_unai_sw_off)
-						gpuPolySpanDriver(gpu_unai, PixelBase + xa, unai_checker == 1 ? (u32)((xb - xa + 1) >> 1) : (u32)(xb - xa), ya);
+						span(gpu_unai, PixelBase + xa, unai_checker == 1 ? (u32)((xb - xa + 1) >> 1) : (u32)(xb - xa), ya);
 				}
 			}
 		}
+		gpu_unai.inn.CBA = clut;
 	} while (++cur_pass < total_passes);
 }
 

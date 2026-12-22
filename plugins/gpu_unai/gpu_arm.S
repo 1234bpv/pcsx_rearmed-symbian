@@ -1402,6 +1402,135 @@ FUNCTION(poly_4bp_l1d0m0std_asm): @ (void *d, const gpu_unai_inner_t *inn, int c
     ldmfd   sp!, {r4-r11,pc}
     .cfi_endproc
 
+@ Flat light is constant over a polygon, so the 16 CLUT entries are lit once.
+@ entry: 0 if the texel is 0, else colour | 0x10000 | mask bit << 31
+@ (a visible texel may light to 0, and the sign keeps the blend test cheap)
+FUNCTION(clut16_light_asm): @ (u32 *entries, const u16 *clut, u32 bgr0888)
+    .cfi_startproc
+    stmfd   sp!, {r4-r7,lr}
+    .cfi_def_cfa_offset 4*5
+    .cfi_rel_offset lr, 4*4
+    uxtb16  r3, r2, ror #24    @ green in top halfword
+    uxtb16  r2, r2             @ blue | red
+    mov     r7, #16
+0:
+    ldrsh   r12,[r1], #2
+    sub     r7, r7, #1
+    and     r4, r12, #0x001f
+    and     r5, r12, #0x03e0
+    and     r6, r12, #0x7c00
+    smulbb  r4, r4, r2
+    smulbt  r5, r5, r3
+    smulbt  r6, r6, r2
+    tst     r12,r12
+    usat    r4, #5, r4, asr #7
+    usat    r5, #5, r5, asr #12
+    usat    r6, #5, r6, asr #17
+    orrne   r4, r4, #0x10000
+    orrmi   r4, r4, #0x8000
+    orrmi   r4, r4, #0x80000000
+    orr     r4, r4, r5, lsl #5
+    orr     r4, r4, r6, lsl #10
+    str     r4, [r0], #4
+    cmp     r7, #0
+    bne     0b
+    ldmfd   sp!, {r4-r7,pc}
+    .cfi_endproc
+
+@ r0: dst          r6 : mask_v00u (u mask << 10 when v is constant)
+@ r1: src_texels   r7 : v
+@ r2: last pixel   r8 : v_inc
+@ r3: lit entries  r9 : shift of the texel in its word | masked u
+@ r4: u            r10: 0x1c
+@ r5: u_inc        r11: 0x0f
+@ semit: -1 off, 0 - mode 0
+.macro poly_4bpp_lit_asm_m name semit
+FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count)
+    .cfi_startproc
+    stmfd   sp!, {r4-r11,lr}
+    .cfi_def_cfa_offset 4*9
+    .cfi_rel_offset lr, 4*8
+    add     r12,r1, #4
+    ldmia   r12,{r3, r4, r7, r12} @ lit entries, u, v, mask_v00u
+    ldr     r5, [r1, #0x18]    @ u_inc
+    ldr     r8, [r1, #0x1c]    @ v_inc
+    ldr     r1, [r1]           @ src
+    bic     r6, r12,#7         @ bits 0..2 of u never reach the word address
+    sub     r0, r0, #2         @ adjust for loop
+    add     r2, r0, r2, lsl #1
+    mov     r10,#0x1c
+    mov     r11,#0x0f
+    and     lr, r7, r6, lsr #(24-10)
+    tst     r8, r8
+    bne     10f @ use_vinc
+
+    @ no_vinc:
+    add     r1, r1, lr, lsl #1
+    mov     r6, r6, lsl #10
+    and     r7, r4, r6         @ masked u of the current pixel
+    add     r12,r1, r7, lsr #11
+    pld_    r12,#2048          @ next line
+    and     r9, r10,r4, lsr #8
+0:
+    ldr     lr, [r1, r7, lsr #11]
+    add     r4, r4, r5
+    and     r7, r4, r6
+    and     r12,r11,lr, lsr r9
+    ldr     r12,[r3, r12, lsl #2]
+    and     r9, r10,r4, lsr #8
+    add     r0, r0, #2
+    tst     r12,r12
+.if \semit < 0
+    strhne  r12,[r0]
+.else
+    beq     2f
+    ldrhmi  lr, [r0]
+    bpl     1f
+    semitrans0 r12, lr, r8
+1:
+    strh    r12,[r0]
+2:
+.endif
+    cmp     r0, r2
+    bne     0b
+    ldmfd   sp!, {r4-r11,pc}
+
+10: @ use_vinc:
+    and     r9, r4, r6, lsl #10
+0:
+    add     lr, lr, r9, lsr #12
+    ldr     lr, [r1, lr, lsl #1]
+    and     r9, r10,r4, lsr #8
+    add     r4, r4, r5
+    add     r7, r7, r8
+    and     r12,r11,lr, lsr r9
+    ldr     r12,[r3, r12, lsl #2]
+    and     lr, r7, r6, lsr #(24-10)
+    and     r9, r4, r6, lsl #10
+    add     r0, r0, #2
+    tst     r12,r12
+.if \semit < 0
+    strhne  r12,[r0]
+.else
+    beq     2f
+    bpl     1f
+    ldrh    lr, [r0]
+    semitrans0 r12, lr, r9
+    and     lr, r7, r6, lsr #(24-10)
+    and     r9, r4, r6, lsl #10
+1:
+    strh    r12,[r0]
+2:
+.endif
+    cmp     r0, r2
+    bne     0b
+    ldmfd   sp!, {r4-r11,pc}
+    .cfi_endproc
+.endm
+
+poly_4bpp_lit_asm_m poly_4bp_lit_std_asm, -1
+poly_4bpp_lit_asm_m poly_4bp_lit_st0_asm,  0
+
 #endif // HAVE_ARMV6
 
 #ifdef __ELF__

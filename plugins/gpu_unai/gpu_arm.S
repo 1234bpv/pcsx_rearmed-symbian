@@ -2183,6 +2183,500 @@ FUNCTION(poly_utx_rows_std_asm): @ (struct *rows)
     ldmfd   sp!, {r4-r11,pc}
     .cfi_endproc
 
+
+@ The first half of a triangle's work for the row loops above: the same numbers as polyRowsTriangle() in
+@ gpu_raster_polygon.h, which also takes the triangles cut by the upper or the lower edge of the drawing
+@ area. Two coordinates or two vertices share a register, so most steps do the work of two.
+@ struct from 0x80: offset, area_max, area_min (y in the top halfword), vram-2, row loop
+
+@ An edge value one row on, times 8: \diff is in halfword \h (b or t) of \pair, r6 - 2^29 / height.
+@ A quotient rounds towards 0, so 1 is added below 0. r12: the last constant above
+.macro poly_slope_m rd pair h
+.ifc \h,t
+    and     \rd, r12,\pair, lsr #28
+.else
+    and     \rd, r12,\pair, lsr #12
+.endif
+    smlaw\h \rd, r6, \pair, \rd
+.endm
+
+@ in: r0: struct, r1: x, y word of the first vertex, r2: words from one vertex to the next
+@ out: r4, r5: vertices 0 and 1, r7: vertex 2 - 0, r8: vertex 2 - 1 as y << 16 | x, 0 is the upper one;
+@ textured: r0, r2, r3: v << 8 | u of the vertices; Gouraud: struct from 0xa0: colours of the vertices
+@ 0 | 1 and their differences 2 - 0 | 2 - 1 for r, g and b
+.macro poly_vertices_m tex gouraud
+    ldr     r4, [r1]
+    ldr     r5, [r1, r2, lsl #2]
+    add     r3, r2, r2
+    ldr     r6, [r1, r3, lsl #2]
+    mov     r4, r4, lsl #5         @ y | x | words to the vertex
+.if !\gouraud
+    adr     r12,poly_consts
+    ldrd    r8, r9, [r12]
+.endif
+    add     r5, r2, r5, lsl #5
+    add     r6, r3, r6, lsl #5
+    cmp     r4, r5
+    movgt   lr, r4
+    movgt   r4, r5
+    movgt   r5, lr
+    cmp     r5, r6
+    movgt   lr, r5
+    movgt   r5, r6
+    movgt   r6, lr
+    cmp     r4, r5
+    movgt   lr, r4
+    movgt   r4, r5
+    movgt   r5, lr
+    and     r0, r4, #31
+    and     r2, r5, #31
+    and     r3, r6, #31
+.if \gouraud
+    sub     r1, r1, #4
+    ldr     r7, [r1, r0, lsl #2]
+    ldr     r10,[r1, r2, lsl #2]
+    ldr     r11,[r1, r3, lsl #2]
+    add     r1, r1, #4
+.endif
+.if \tex
+    add     r1, r1, #4
+    ldr     r0, [r1, r0, lsl #2]
+    ldr     r2, [r1, r2, lsl #2]
+    ldr     r3, [r1, r3, lsl #2]
+.endif
+.if \gouraud
+    pkhbt   r1, r10,r7, lsl #16    @ g0, r0 | g1, r1
+    pkhtb   r7, r7, r10,asr #16    @ b0 | b1
+    pkhbt   r9, r11,r11,lsl #16
+    pkhtb   r12,r11,r11,asr #16
+    uxtb16  r8, r1                 @ r0 | r1
+    uxtb16  r10,r1, ror #8         @ g0 | g1
+    uxtb16  r11,r9, ror #8
+    uxtb16  r9, r9
+    uxtb16  lr, r12
+    uxtb16  r12,r7
+    ldr     r7, [sp]
+    usub16  r9, r9, r8             @ r2 - r0 | r2 - r1
+    usub16  r11,r11,r10
+    usub16  lr, lr, r12
+    add     r7, r7, #0xa0
+    stmia   r7, {r8-r12,lr}
+    adrl    r12,poly_consts
+    ldrd    r8, r9, [r12]
+.endif
+    and     r4, r8, r4, lsr #5
+    and     r5, r8, r5, lsr #5
+    and     r6, r8, r6, lsr #5
+    eor     r4, r4, r9
+    eor     r5, r5, r9
+    eor     r6, r6, r9
+    usub16  r4, r4, r9
+    usub16  r5, r5, r9
+    usub16  r6, r6, r9
+    ssub16  r1, r5, r4
+    sel     lr, r5, r4
+    sel     r1, r4, r5
+    ssub16  r7, r6, lr
+    sel     lr, r6, lr
+    ssub16  r7, r6, r1
+    sel     r1, r1, r6             @ top | left
+    ldr     r12,[sp]
+    usub16  lr, lr, r1             @ height | width
+    tst     lr, #0xfe000000
+    tsteq   lr, #0xfc00
+    bne     9f
+    movs    r7, lr, lsl #16
+    cmpne   lr, #1<<16
+    bls     9f
+    add     r7, r12,#0x80
+    ldmia   r7, {r7, r10, r11}     @ offset, area_max, area_min
+    uadd16  r7, r7, r1
+    and     r7, r7, r8
+    eor     r7, r7, r9
+    usub16  r7, r7, r9
+    usub16  r1, r7, r1
+    uadd16  lr, lr, r7             @ bottom | right
+    uadd16  r4, r4, r1
+    uadd16  r5, r5, r1
+    uadd16  r6, r6, r1
+    usub16  r8, r7, r11
+    usub16  r9, r10,lr
+    usub16  r10,r10,r7
+    usub16  r11,lr, r11
+    orrs    r8, r8, r9
+    bmi     7f @ cut by the upper or the lower edge
+    orr     r10,r10,r11
+    tst     r10,#0x8000
+    bne     9f
+    usub16  r7, r6, r4
+    usub16  r8, r6, r5
+.endm
+
+@ in: lr: twice the area, not 0
+@ out: r11: 2^60 / (area << r9) as in polyRecipArea(); r12 is lost, r9 keeps the sign bit
+.macro poly_recip_m
+    clz     r9, lr
+    adrl    r12,poly_seeds-32
+    mov     lr, lr, lsl r9
+    rsb     r9, r9, #32
+    ldrb    r11,[r12,lr, lsr #26]
+    orrmi   r9, r9, #1<<31
+    mov     lr, lr, lsr #1
+    mov     r11,r11,lsl #21
+    add     r11,r11,#1<<29
+    smmul   r12,lr, r11
+    cmp     lr, #1<<30
+    mov     r12,r12,lsl #4
+    smmls   r11,r11,r12,r11
+    smmul   r12,lr, r11
+    mov     r12,r12,lsl #4
+    smmls   r11,r11,r12,r11
+    smull   r12,lr, r11,lr
+    mov     r12,r12,lsr #28
+    orr     r12,r12,lr, lsl #4
+    smmls   r11,r11,r12,r11
+    addeq   r11,r11,#1
+    add     r11,r11,#1
+.endm
+
+@ Colours along the left edge between two vertices: 02, 01 or 12
+@ in: r6, r12 as above, r11: struct; r0-r3, r9, r10, lr are lost
+.macro poly_colours_m edge
+    add     lr, r11,#0xa0
+    ldmia   lr, {r0-r3,r9,lr}
+.ifc \edge,01
+    rsb     r1, r1, r1, asr #16
+    rsb     r3, r3, r3, asr #16
+    rsb     lr, lr, lr, asr #16
+.endif
+.ifc \edge,02
+    poly_slope_m r10,r1, t
+    poly_slope_m r1, r3, t
+    poly_slope_m r3, lr, t
+.else
+    poly_slope_m r10,r1, b
+    poly_slope_m r1, r3, b
+    poly_slope_m r3, lr, b
+.endif
+    mov     lr, #1<<9
+.ifc \edge,12
+    smlabt  r0, r0, r12,lr
+    smlabt  r2, r2, r12,lr
+    smlabt  r9, r9, r12,lr
+.else
+    smlatt  r0, r0, r12,lr
+    smlatt  r2, r2, r12,lr
+    smlatt  r9, r9, r12,lr
+.endif
+    mov     r10,r10,asr #3
+    mov     lr, r3, asr #3
+    mov     r3, r9
+    mov     r9, r10
+    mov     r10,r1, asr #3
+    add     r1, r11,#0x50
+    stmia   r1, {r0,r2,r3,r9,r10,lr}
+.endm
+
+@ Rows of one half, r11: struct
+.macro poly_half_m
+    ldr     r12,[r11,#0x90]
+    mov     r0, r11
+    blx     r12
+.endm
+
+.macro poly_triangle_m name tex gouraud clipped
+FUNCTION(\name): @ (struct *rows, const u32 *v0, u32 stride)
+    .cfi_startproc
+    stmfd   sp!, {r0-r2,r4-r11,lr}
+    .cfi_def_cfa_offset 4*12
+    .cfi_rel_offset lr, 4*11
+    poly_vertices_m \tex, \gouraud
+    smusdx  lr, r8, r7             @ twice the area, negative if the long edge is on the left
+.if \tex
+    pkhbt   r1, r2, r0, lsl #16
+    pkhbt   r3, r3, r3, lsl #16
+    uxtb16  r0, r1                 @ u0 | u1
+    uxtb16  r1, r1, ror #8         @ v0 | v1
+    uxtb16  r2, r3
+    uxtb16  r3, r3, ror #8
+    cmp     lr, #0
+    pkhtb   r10,r8, r7, asr #16    @ heights: 2 - 1 | 2 - 0
+    usub16  r2, r2, r0             @ u2 - u0 | u2 - u1
+    usub16  r3, r3, r1
+    rsbmi   lr, lr, #0
+    movmi   r12,#0
+    usub16mi r10,r12,r10
+    smusd   r6, r2, r10
+    smusd   r10,r3, r10
+.elseif \gouraud
+    cmp     lr, #0
+    rsbmi   lr, lr, #0
+.endif
+.if \tex || \gouraud
+    moveq   r9, #0
+    moveq   r11,#0
+    beq     8f
+    poly_recip_m
+8:
+.else
+    mov     r9, lr
+    mov     r11,r12
+.endif
+.if \tex
+    mov     r6, r6, lsl #13
+    mov     r10,r10,lsl #13
+    smmul   r12,r6, r11
+    smmul   lr, r10,r11
+    mov     r12,r12,asr r9
+    mov     lr, lr, asr r9
+    add     r6, r12,r6, lsr #31
+    ldr     r12,[sp]
+    add     lr, lr, r10,lsr #31
+    str     r6, [r12,#0x28]        @ du4
+    str     lr, [r12,#0x30]        @ dv4
+.endif
+.if \gouraud
+.if \tex
+    add     r6, r12,#0xb8
+    stmia   r6, {r0-r3}
+.else
+    ldr     r12,[sp]
+.endif
+    ldr     r0, [r12,#0xa4]
+    pkhtb   r10,r8, r7, asr #16
+    ldr     r1, [r12,#0xac]
+    tst     r9, r9
+    movmi   r6, #0
+    ldr     r2, [r12,#0xb4]
+    usub16mi r10,r6, r10
+    smusd   r0, r0, r10
+    smusd   r1, r1, r10
+    smusd   r2, r2, r10
+    mov     r0, r0, lsl #13
+    mov     r1, r1, lsl #13
+    mov     r2, r2, lsl #13
+    smmul   r3, r0, r11
+    smmul   r6, r1, r11
+    smmul   r10,r2, r11
+    mov     r3, r3, asr r9
+    mov     r6, r6, asr r9
+    mov     r10,r10,asr r9
+    add     r3, r3, r0, lsr #31    @ dr4
+    add     r6, r6, r1, lsr #31    @ dg4
+    add     r10,r10,r2, lsr #31    @ db4
+    mov     r0, r3, asr #2
+    mov     r1, r6, asr #2
+    mov     r2, r10,asr #2
+    str     r3, [r12,#0x68]
+    add     r0, r0, r3, lsr #31
+    add     r1, r1, r6, lsr #31
+    str     r6, [r12,#0x6c]
+    add     r2, r2, r10,lsr #31
+    pkhbt   r0, r0, r1, lsl #16
+    str     r10,[r12,#0x70]
+    mvn     r1, #0                 @ counts the pixels down
+    pkhbt   r1, r2, r1, lsl #16
+    strd    r0, r1, [r12,#0x78]
+.if \tex
+    add     r6, r12,#0xb8
+    ldmia   r6, {r0-r3}
+.endif
+.endif
+.if \tex || \gouraud
+    mov     r11,r12
+    adrl    r12,poly_consts+8
+.else
+    adr     r12,poly_consts+8
+.endif
+    ldmia   r12,{r10,r12}
+    mov     lr, r7, asr #16
+    ldr     r6, [r10,lr, lsl #2]
+    ldr     lr, [r11,#0x8c]        @ vram
+    cmp     r9, #0
+    mov     r9, r4, asr #16
+    add     lr, lr, r9, lsl #11
+    str     lr, [r11,#0x34]        @ dst
+    bpl     5f
+
+    @ The long edge is on the left.
+.if \tex
+    poly_slope_m r9, r2, t
+    poly_slope_m lr, r3, t
+    poly_slope_m r3, r7, b
+    mov     r2, #1<<9
+    smlatt  r0, r0, r12,r2         @ u
+.if \gouraud
+    smlatt  r10,r1, r12,r2         @ v
+.else
+    smlatt  r6, r1, r12,r2
+.endif
+    mov     r2, #1<<10
+    sub     r2, r2, #1
+    smlabt  r1, r4, r12,r2         @ x3
+    mov     r2, r9, asr #3
+    mov     r3, r3, asr #3
+    mov     lr, lr, asr #3
+    strd    r0, r1, [r11]
+    strd    r2, r3, [r11,#0x10]
+.if \gouraud
+    str     r10,[r11,#0x0c]
+.else
+    str     r6, [r11,#0x0c]
+.endif
+    str     lr, [r11,#0x1c]
+.else
+    poly_slope_m r3, r7, b
+    mov     r2, #1<<10
+    sub     r2, r2, #1
+    smlabt  r1, r4, r12,r2
+    mov     r3, r3, asr #3
+    str     r1, [r11,#0x04]
+    str     r3, [r11,#0x14]
+.endif
+    usub16  r7, r7, r8
+.if \gouraud
+    poly_colours_m 02
+    adrl    r10,poly_consts
+    ldr     r10,[r10,#8]
+    mov     r2, #1<<10
+    sub     r2, r2, #1
+    smlabt  r1, r4, r12,r2
+.endif
+    movs    r9, r7, asr #16
+    beq     3f
+    ldr     r6, [r10,r9, lsl #2]
+    str     r9, [r11,#0x44]        @ rows
+    poly_slope_m lr, r7, b
+    str     r1, [r11,#0x08]        @ x4
+    mov     lr, lr, asr #3
+    str     lr, [r11,#0x18]
+    poly_half_m
+3:
+    movs    r9, r8, asr #16
+    beq     9f
+    ldr     r6, [r10,r9, lsl #2]
+    mov     r12,#1<<26
+    orr     r12,r12,#8
+    mov     r2, #1<<10
+    poly_slope_m lr, r8, b
+    sub     r2, r2, #1
+    str     r9, [r11,#0x44]
+    smlabt  r1, r5, r12,r2
+    mov     lr, lr, asr #3
+    str     lr, [r11,#0x18]
+    str     r1, [r11,#0x08]
+    b       6f
+
+5:  @ The long edge is on the right.
+    poly_slope_m lr, r7, b
+    mov     r9, #1<<10
+    sub     r9, r9, #1
+    smlabt  r9, r4, r12,r9         @ x4, x3
+    mov     lr, lr, asr #3
+    str     lr, [r11,#0x18]
+    str     r9, [r11,#0x08]
+    usub16  r7, r7, r8
+.if \tex
+    pkhbt   r4, r0, r1, lsl #16    @ v1 | u1
+.endif
+    movs    lr, r7, asr #16
+    beq     4f
+    ldr     r6, [r10,lr, lsl #2]
+    str     r9, [r11,#0x04]
+    str     lr, [r11,#0x44]
+    poly_slope_m r9, r7, b
+.if \tex
+    mov     r7, #1<<9
+    smlatt  r0, r0, r12,r7
+    smlatt  r1, r1, r12,r7
+    rsb     r7, r2, r2, asr #16    @ u1 - u0
+    str     r0, [r11]
+    str     r1, [r11,#0x0c]
+    rsb     r1, r3, r3, asr #16
+    poly_slope_m r0, r7, b
+    poly_slope_m lr, r1, b
+    pkhbt   r7, r2, r3, lsl #16    @ v2 - v1 | u2 - u1
+    mov     r0, r0, asr #3
+    mov     lr, lr, asr #3
+    str     r0, [r11,#0x10]
+    str     lr, [r11,#0x1c]
+.endif
+    mov     r9, r9, asr #3
+    str     r9, [r11,#0x14]
+.if \gouraud
+    poly_colours_m 01
+    adrl    r10,poly_consts
+    ldr     r10,[r10,#8]
+.endif
+    poly_half_m
+    movs    r9, r8, asr #16
+    beq     9f
+    mov     r12,#1<<26
+    orr     r12,r12,#8
+    b       2f
+4:
+.if \tex
+    pkhbt   r7, r2, r3, lsl #16
+.endif
+    mov     r9, r8, asr #16
+2:
+    ldr     r6, [r10,r9, lsl #2]
+    str     r9, [r11,#0x44]
+    poly_slope_m r3, r8, b
+.if \tex
+    poly_slope_m r2, r7, b
+    poly_slope_m lr, r7, t
+    mov     r8, #1<<9
+    smlabt  r0, r4, r12,r8
+    smlatt  r4, r4, r12,r8
+    mov     r8, #1<<10
+    sub     r8, r8, #1
+    smlabt  r1, r5, r12,r8
+    mov     r2, r2, asr #3
+    mov     r3, r3, asr #3
+    mov     lr, lr, asr #3
+    strd    r0, r1, [r11]
+    strd    r2, r3, [r11,#0x10]
+    str     r4, [r11,#0x0c]
+    str     lr, [r11,#0x1c]
+.else
+    mov     r2, #1<<10
+    sub     r2, r2, #1
+    smlabt  r1, r5, r12,r2
+    mov     r3, r3, asr #3
+    str     r1, [r11,#0x04]
+    str     r3, [r11,#0x14]
+.endif
+.if \gouraud
+    poly_colours_m 12
+.endif
+6:
+    ldr     r12,[r11,#0x90]
+    ldmfd   sp!, {r0-r2,r4-r11,lr}
+    bx      r12
+7:
+    ldmfd   sp!, {r0-r2,r4-r11,lr}
+    b       ESYM(\clipped)
+9:
+    ldmfd   sp!, {r0-r2,r4-r11,pc}
+    .cfi_endproc
+.endm
+
+poly_triangle_m poly_triangle_g_asm, 0, 1, polyRowsCutG
+poly_triangle_m poly_triangle_asm, 0, 0, polyRowsCut
+
+.align 5
+poly_consts:
+    .word   0x07ff07ff, 0x04000400     @ sign extension of two 11-bit coordinates
+    .word   ESYM(s_yRecip)
+    .word   0x04000008                 @ top: fixed_ONE, bottom: what rounds a negative slope up
+poly_seeds:
+    .byte   248,233,219,206,193,181,170,159,149,139,130,121,112,104,96,89
+    .byte   82,75,68,62,56,50,45,39,34,29,24,19,15,10,6,2
+
+poly_triangle_m poly_triangle_t_asm, 1, 0, polyRowsCutT
+poly_triangle_m poly_triangle_gt_asm, 1, 1, polyRowsCutGT
+
 #endif // HAVE_ARMV6
 
 #ifdef __ELF__

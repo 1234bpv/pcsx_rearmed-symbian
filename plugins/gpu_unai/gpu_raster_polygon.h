@@ -254,13 +254,16 @@ static struct {
 	const le16_t *src; const u32 *entries; s32 du4; u32 mask; s32 dv4; le16_t *dst; s32 xmin, xmax;
 	s32 stride, rows; const le16_t *clut; u32 light;  // light: the colour when there is no texture
 	u32 r, g, b; s32 dr3, dg3, db3, dr4, dg4, db4, unused; gcol_t gInc;  // Gouraud only
+	u32 offset, area_max, area_min;  // y << 16 | x
+	le16_t *vram; void (*rowLoop)(void *);
+	u32 pad[3], scratch[10];
 } polyRows __attribute__((aligned(32)));
 typedef void (*PolyRowsFn)(void *);
 
 #ifndef PS1_NO_DIAG
-int unai_lit = 63;  // flat: 1 - 4bpp, 2 - 8bpp; Gouraud: 4 - 4bpp, 8 - 8bpp; 16 - untextured; 32 - 4bpp blend 1
+int unai_lit = 127;  // flat: 1 - 4bpp, 2 - 8bpp; Gouraud: 4 - 4bpp, 8 - 8bpp; 16 - untextured; 32 - 4bpp blend 1; 64 - set-up
 #else
-static const int unai_lit = 63;
+static const int unai_lit = 127;
 #endif
 
 static PolyRowsFn polyRows4(const le16_t *clut, u32 light, bool unlit, PolyRowsFn rows)
@@ -549,6 +552,18 @@ static void polyRowsTriangle(const le32_t *v0, int stride, PolyRowsFn rows, int 
 	rows(&polyRows);
 }
 
+// poly_triangle*_asm hand over the triangles cut by the upper or the lower edge of the drawing area.
+#define POLY_ROWS_CUT(name, tex, gouraud) \
+extern "C" void name(void *, const void *v0, u32 stride) \
+{ \
+	polyRowsTriangle<tex, gouraud>((const le32_t *)v0, stride, polyRows.rowLoop, 0); \
+}
+POLY_ROWS_CUT(polyRowsCut, false, false)
+POLY_ROWS_CUT(polyRowsCutT, true, false)
+POLY_ROWS_CUT(polyRowsCutG, false, true)
+POLY_ROWS_CUT(polyRowsCutGT, true, true)
+#undef POLY_ROWS_CUT
+
 // False if there is no row loop for this polygon.
 template<bool TEX, bool GOURAUD>
 static bool polyRowsDraw(const PtrUnion packet, PP span, bool is_quad, PolyType ptype)
@@ -570,6 +585,20 @@ static bool polyRowsDraw(const PtrUnion packet, PP span, bool is_quad, PolyType 
 	const int step = unai_checker >> 1;  // 1: "checkrow"
 	const int stride = 1 + (ptype & POLYATTR_TEXTURE ? 1 : 0) + (ptype & POLYATTR_GOURAUD ? 1 : 0);
 	polyRows.stride = (FRAME_WIDTH * 2) << step;
+	if (!step && (unai_lit & 64)) {
+		void (*const triangle)(void *, const void *, u32) = GOURAUD ?
+			(TEX ? poly_triangle_gt_asm : poly_triangle_g_asm) :
+			(TEX ? poly_triangle_t_asm : poly_triangle_asm);
+		polyRows.offset = (u32)gpu_unai.DrawingOffset[1] << 16 | (u16)gpu_unai.DrawingOffset[0];
+		polyRows.area_max = (u32)gpu_unai.DrawingArea[3] << 16 | (u16)gpu_unai.DrawingArea[2];
+		polyRows.area_min = (u32)gpu_unai.DrawingArea[1] << 16 | (u16)gpu_unai.DrawingArea[0];
+		polyRows.vram = (le16_t *)gpu_unai.vram - 1;
+		polyRows.rowLoop = rows;
+		triangle(&polyRows, &packet.U4[1], stride);
+		if (is_quad)
+			triangle(&polyRows, &packet.U4[1] + stride, stride);
+		return true;
+	}
 	polyRowsTriangle<TEX, GOURAUD>(&packet.U4[1], stride, rows, step);
 	if (is_quad)
 		polyRowsTriangle<TEX, GOURAUD>(&packet.U4[1] + stride, stride, rows, step);

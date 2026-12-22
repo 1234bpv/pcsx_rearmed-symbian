@@ -1011,6 +1011,7 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
   int len, left, count, ld_count = 32;
   int cpu_cycles_sum = 0;
   int cpu_cycles_last = 0;
+  int polygons = 0; // may the renderer draw them directly? 1: yes, -1: no, 0: ask it
 
   GPU_DIAG(g_gpulibDmaChain++;)
   GPU_DIAG(const unsigned int _rt0 = ndrc_symbian_fastcount();)
@@ -1058,7 +1059,23 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
       continue;
     }
 
+    if (len && (LE32TOH(list[1]) >> 29) == 1 && polygons >= 0) {
+      if (polygons == 0) {
+        polygons = -1;
+        if (!gpu.dma.h && !(gpu.frameskip.active && gpu.frameskip.allow) &&
+            !gpu_async_enabled(&gpu) && renderer_begin_polygons()) {
+          gpu.state.fb_dirty_display_area |= gpu.state.draw_display_intersect;
+          gpu.state.fb_dirty = 1;
+          polygons = 1;
+        }
+      }
+      if (polygons > 0 && renderer_do_polygon(list + 1, len, gpu.ex_regs,
+                            &cpu_cycles_sum, &cpu_cycles_last))
+        len = 0;
+    }
+
     if (len) {
+      polygons = 0;
       left = do_cmd_buffer(&gpu, list + 1, len, &cpu_cycles_sum, &cpu_cycles_last);
       if (left) {
         memcpy(gpu.cmd_buffer, list + 1 + len - left, left * 4);

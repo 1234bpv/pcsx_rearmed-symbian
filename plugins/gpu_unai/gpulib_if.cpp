@@ -327,14 +327,14 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, u32 cmd_word)
       // GP0(E3h) - Set Drawing Area top left (X1,Y1)
       gpu_unai.DrawingArea[0] = cmd_word         & 0x3FF;
       gpu_unai.DrawingArea[1] = (cmd_word >> 10) & 0x3FF;
-      polyLit8Drop();
+      polyClutsDrop();
     } break;
 
     case 4: {
       // GP0(E4h) - Set Drawing Area bottom right (X2,Y2)
       gpu_unai.DrawingArea[2] = (cmd_word         & 0x3FF) + 1;
       gpu_unai.DrawingArea[3] = ((cmd_word >> 10) & 0x3FF) + 1;
-      polyLit8Drop();
+      polyClutsDrop();
     } break;
 
     case 5: {
@@ -479,7 +479,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
     {
       case 0x02:
         gpuClearImage(packet);
-        polyLit8Drop();
+        polyClutsDrop();
         // Fill also overwrites VRAM, and thus might affect a texture page
         // or palette: the unpacked page cache must be notified about it.
         if (glrInvalidateRect)
@@ -1026,6 +1026,27 @@ breakloop:
   return list - list_start;
 }
 
+// Display lists mostly hold one polygon a packet: a short way for these, between two calls of
+//  renderer_do_cmd_list(). Nothing but the texture page changes there.
+int renderer_begin_polygons(void)
+{
+  return !IS_OLD_RENDERER() && !unai_glr && polyBegin();
+}
+
+int renderer_do_polygon(uint32_t *list, int count, uint32_t *ex_regs, int *cycles_sum, int *cycles_last)
+{
+  static const u8 cycles[4] = {
+    gput_poly_base(), gput_poly_base_t(), gput_poly_base_g(), gput_poly_base_gt()
+  };
+  const u32 cmd = LE32TOH(list[0]) >> 24;
+
+  if (count != cmd_lengths[cmd] + 1 || !polyDrawPacket((const le32_t *)list, cmd))
+    return 0;
+  ex_regs[1] = (ex_regs[1] & ~0x1ff) | (gpu_unai.GPU_GP1 & 0x1ff);
+  gput_sum(*cycles_sum, *cycles_last, cycles[(cmd >> 2 & 1) | (cmd >> 3 & 2)]);
+  return 1;
+}
+
 void renderer_sync_ecmds(u32 *ecmds_)
 {
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
@@ -1051,7 +1072,7 @@ void renderer_sync_ecmds(u32 *ecmds_)
 // the entire working set had to be unpacked anew.
 void renderer_update_caches(int x, int y, int w, int h, int state_changed)
 {
-  polyLit8Drop();
+  polyClutsDrop();
   if (glrInvalidateRect)
     glrInvalidateRect(x, y, w, h);
 }

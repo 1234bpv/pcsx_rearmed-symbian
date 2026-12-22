@@ -1007,7 +1007,7 @@ void GPUwriteData(uint32_t data)
 long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
   uint32_t *progress_addr, int32_t *cycles_last_cmd)
 {
-  uint32_t addr, *list, ld_addr;
+  uint32_t addr, *list, ld_addr, word;
   int len, left, count, ld_count = 32;
   int cpu_cycles_sum = 0;
   int cpu_cycles_last = 0;
@@ -1024,8 +1024,21 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
   for (count = 0; (addr & 0x800000) == 0; count++)
   {
     list = rambase + (addr & 0x1fffff) / 4;
-    len = LE32TOH(list[0]) >> 24;
-    addr = LE32TOH(list[0]) & 0xffffff;
+    word = LE32TOH(list[0]);
+    if (!progress_addr && gpu.cmd_len <= 0) {
+      // Most ordering table entries are empty and lie at descending addresses.
+      // The last entry and the loop detection are left to the common path.
+      int first = count;
+      while (word < 0x800000 && word != ld_addr && count != ld_count) {
+        list = rambase + (word & 0x1fffff) / 4;
+        preload(list - 8);
+        word = LE32TOH(list[0]);
+        count++;
+      }
+      cpu_cycles_sum += (count - first) * 10;
+    }
+    len = word >> 24;
+    addr = word & 0xffffff;
     preload(rambase + (addr & 0x1fffff) / 4);
 
     cpu_cycles_sum += 10;

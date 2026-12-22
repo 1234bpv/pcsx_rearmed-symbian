@@ -125,13 +125,17 @@ extern "C" void gpu_unai_set_config(int pixel_skip, int ilace_force,
 // reads, copies, and display while the branch is work-in-progress, and at any moment
 // both images can be compared on the same frame.
 extern "C" {
-  int  glrEnabled(void) __attribute__((weak));
   void glrSetVram(const void *vram) __attribute__((weak));
   void glrInvalidate(void) __attribute__((weak));
   void glrInvalidateRect(int x, int y, int w, int h) __attribute__((weak));
   void glrPrim(unsigned cmd, const unsigned *packet, const int *state)
     __attribute__((weak));
 }
+
+// Set by the frontend whenever the MBX rasterizer starts or stops: read for every packet, where a
+// call into the frontend cost a cache miss.
+static int unai_glr;
+extern "C" void gpu_unai_set_glr(int on) { unai_glr = on; }
 
 // Switch for disabling the software pass. The frontend sets it to 1 alongside the
 // "swoff" argument: the scene is then rendered only by MBX. VRAM after this contains only what
@@ -557,7 +561,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
             textured_sprite(cpu_cycles_sum, cpu_cycles);
             // Submit each simplified sprite separately with ITS own command code:
             // after the loop only the last one remains in the buffer.
-            if (glrEnabled && glrPrim && glrEnabled())
+            if (unai_glr)
               glr_send(le32_to_u32(gpu_unai.PacketBuffer.U4[0]) >> 24);
             glr_sent = 1;
             if (++i >= simplified_count)
@@ -707,7 +711,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
             textured_sprite(cpu_cycles_sum, cpu_cycles);
             // Submit each simplified sprite separately with ITS own command code:
             // after the loop only the last one remains in the buffer.
-            if (glrEnabled && glrPrim && glrEnabled())
+            if (unai_glr)
               glr_send(le32_to_u32(gpu_unai.PacketBuffer.U4[0]) >> 24);
             glr_sent = 1;
             if (++i >= simplified_count)
@@ -768,7 +772,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         gpuDrawLineF(packet, driver);
         // Each segment of a strip goes to the GL rasterizer on its own: after the loop
         // the buffer holds only the last one.
-        if (glrEnabled && glrPrim && glrEnabled())
+        if (unai_glr)
           glr_send(cmd);
         glr_sent = 1;
 
@@ -777,7 +781,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
           gpu_unai.PacketBuffer.U4[1] = gpu_unai.PacketBuffer.U4[2];
           gpu_unai.PacketBuffer.U4[2] = *list_position++;
           gpuDrawLineF(packet, driver);
-          if (glrEnabled && glrPrim && glrEnabled())
+          if (unai_glr)
             glr_send(cmd);
           gput_sum(cpu_cycles_sum, cpu_cycles, gput_line(0));
 
@@ -816,7 +820,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         driver_idx |= (1 << 5);
         PSD driver = gpuPixelSpanDrivers[driver_idx];
         gpuDrawLineG(packet, driver);
-        if (glrEnabled && glrPrim && glrEnabled())
+        if (unai_glr)
           glr_send(cmd);
         glr_sent = 1;
 
@@ -827,7 +831,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
           gpu_unai.PacketBuffer.U4[2] = *list_position++;
           gpu_unai.PacketBuffer.U4[3] = *list_position++;
           gpuDrawLineG(packet, driver);
-          if (glrEnabled && glrPrim && glrEnabled())
+          if (unai_glr)
             glr_send(cmd);
           gput_sum(cpu_cycles_sum, cpu_cycles, gput_line(0));
 
@@ -942,7 +946,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
     // The same primitive to the MBX rasterizer. Handled here rather than in each case:
     // page and CLUT are set by packet handlers, and at this point all state
     // is already current. Field order mirrors enum TGlrState in glrender.cpp.
-    if (!glr_sent && glrEnabled && glrPrim && glrEnabled())
+    if (!glr_sent && unai_glr)
       glr_send(cmd);
 #ifdef GPU_UNAI_PRIMSTATS
     // The rasterizer no longer sees the command code, so the area accumulated in

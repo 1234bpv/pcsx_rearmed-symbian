@@ -533,15 +533,25 @@ static void SpriteMaybeAsm(le16_t *pPixel, u32 count, const u8 *pTxt_base,
     switch (CF) {
     case 0x20: sprite_driver_4bpp_l0_std_asm(pPixel, pTxt, count, &inn); return;
     case 0x22: sprite_driver_4bpp_l0_st0_asm(pPixel, pTxt, count, &inn); return;
+    case 0x2a: sprite_driver_4bpp_l0_st1_asm(pPixel, pTxt, count, &inn); return;
+    case 0x32: sprite_driver_4bpp_l0_st2_asm(pPixel, pTxt, count, &inn); return;
+    case 0x3a: sprite_driver_4bpp_l0_st3_asm(pPixel, pTxt, count, &inn); return;
     case 0x40: sprite_driver_8bpp_l0_std_asm(pPixel, pTxt, count, &inn); return;
     case 0x42: sprite_driver_8bpp_l0_st0_asm(pPixel, pTxt, count, &inn); return;
+    case 0x4a: sprite_driver_8bpp_l0_st1_asm(pPixel, pTxt, count, &inn); return;
+    case 0x52: sprite_driver_8bpp_l0_st2_asm(pPixel, pTxt, count, &inn); return;
+    case 0x5a: sprite_driver_8bpp_l0_st3_asm(pPixel, pTxt, count, &inn); return;
 #ifdef HAVE_ARMV6
     case 0x21: sprite_driver_4bpp_l1_std_asm(pPixel, pTxt, count, &inn); return;
     case 0x23: sprite_driver_4bpp_l1_st0_asm(pPixel, pTxt, count, &inn); return;
     case 0x2b: sprite_driver_4bpp_l1_st1_asm(pPixel, pTxt, count, &inn); return;
+    case 0x33: sprite_driver_4bpp_l1_st2_asm(pPixel, pTxt, count, &inn); return;
+    case 0x3b: sprite_driver_4bpp_l1_st3_asm(pPixel, pTxt, count, &inn); return;
     case 0x41: sprite_driver_8bpp_l1_std_asm(pPixel, pTxt, count, &inn); return;
     case 0x43: sprite_driver_8bpp_l1_st0_asm(pPixel, pTxt, count, &inn); return;
     case 0x4b: sprite_driver_8bpp_l1_st1_asm(pPixel, pTxt, count, &inn); return;
+    case 0x53: sprite_driver_8bpp_l1_st2_asm(pPixel, pTxt, count, &inn); return;
+    case 0x5b: sprite_driver_8bpp_l1_st3_asm(pPixel, pTxt, count, &inn); return;
 #endif
     }
   }
@@ -582,13 +592,13 @@ static void SpriteNULL(le16_t *pPixel, u32 count, const u8 *pTxt_base,
 	TN,            TN,            TN,            TN,            TN,            TN,            TN,            TN,            \
 	TN,            TN,            TN,            TN,            TN,            TN,            TN,            TN,            \
 	TA((ub)|0x20), TA6((ub)|0x21),TA6((ub)|0x22),TA6((ub)|0x23),TI((ub)|0x24), TI((ub)|0x25), TI((ub)|0x26), TI((ub)|0x27), \
-	TN,            TN,            TI((ub)|0x2a), TA6((ub)|0x2b),TN,            TN,            TI((ub)|0x2e), TI((ub)|0x2f), \
-	TN,            TN,            TI((ub)|0x32), TI((ub)|0x33), TN,            TN,            TI((ub)|0x36), TI((ub)|0x37), \
-	TN,            TN,            TI((ub)|0x3a), TI((ub)|0x3b), TN,            TN,            TI((ub)|0x3e), TI((ub)|0x3f), \
+	TN,            TN,            TA6((ub)|0x2a),TA6((ub)|0x2b),TN,            TN,            TI((ub)|0x2e), TI((ub)|0x2f), \
+	TN,            TN,            TA6((ub)|0x32),TA6((ub)|0x33),TN,            TN,            TI((ub)|0x36), TI((ub)|0x37), \
+	TN,            TN,            TA6((ub)|0x3a),TA6((ub)|0x3b),TN,            TN,            TI((ub)|0x3e), TI((ub)|0x3f), \
 	TA((ub)|0x40), TA6((ub)|0x41),TA6((ub)|0x42),TA6((ub)|0x43),TI((ub)|0x44), TI((ub)|0x45), TI((ub)|0x46), TI((ub)|0x47), \
-	TN,            TN,            TI((ub)|0x4a), TA6((ub)|0x4b),TN,            TN,            TI((ub)|0x4e), TI((ub)|0x4f), \
-	TN,            TN,            TI((ub)|0x52), TI((ub)|0x53), TN,            TN,            TI((ub)|0x56), TI((ub)|0x57), \
-	TN,            TN,            TI((ub)|0x5a), TI((ub)|0x5b), TN,            TN,            TI((ub)|0x5e), TI((ub)|0x5f), \
+	TN,            TN,            TA6((ub)|0x4a),TA6((ub)|0x4b),TN,            TN,            TI((ub)|0x4e), TI((ub)|0x4f), \
+	TN,            TN,            TA6((ub)|0x52),TA6((ub)|0x53),TN,            TN,            TI((ub)|0x56), TI((ub)|0x57), \
+	TN,            TN,            TA6((ub)|0x5a),TA6((ub)|0x5b),TN,            TN,            TI((ub)|0x5e), TI((ub)|0x5f), \
 	TA((ub)|0x60), TI((ub)|0x61), TI((ub)|0x62), TI((ub)|0x63), TI((ub)|0x64), TI((ub)|0x65), TI((ub)|0x66), TI((ub)|0x67), \
 	TN,            TN,            TI((ub)|0x6a), TI((ub)|0x6b), TN,            TN,            TI((ub)|0x6e), TI((ub)|0x6f), \
 	TN,            TN,            TI((ub)|0x72), TI((ub)|0x73), TN,            TN,            TI((ub)|0x76), TI((ub)|0x77), \

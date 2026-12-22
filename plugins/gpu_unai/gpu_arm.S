@@ -537,12 +537,12 @@ FUNCTION(\name):
 .if \light && \semit != 1
     modulate 0, r12, r7, r8, r4, r9, lr
 .endif
-.if \semit == 0
+.if \semit >= 0 && (\semit != 1 || !\light)
     ldrhmi  lr, [r0, #-2]
     strhpl  r12,[r0, #-2]
     bpl     0b
-    semitrans0 r12, lr, r9
-.elseif \light && \semit == 1
+    semitrans_ \semit, r12, lr, r9
+.elseif \semit == 1
     and     r4,  r12, #0x001f
     and     r9,  r12, #0x03e0
     and     r12, r12, #0x7c00
@@ -585,6 +585,12 @@ sprite_driver_l_st sprite_driver_4bpp_l0_std_asm, 4, 0, -1
 sprite_driver_l_st sprite_driver_4bpp_l0_st0_asm, 4, 0,  0
 sprite_driver_l_st sprite_driver_8bpp_l0_std_asm, 8, 0, -1
 sprite_driver_l_st sprite_driver_8bpp_l0_st0_asm, 8, 0,  0
+sprite_driver_l_st sprite_driver_4bpp_l0_st1_asm, 4, 0,  1
+sprite_driver_l_st sprite_driver_4bpp_l0_st2_asm, 4, 0,  2
+sprite_driver_l_st sprite_driver_4bpp_l0_st3_asm, 4, 0,  3
+sprite_driver_l_st sprite_driver_8bpp_l0_st1_asm, 8, 0,  1
+sprite_driver_l_st sprite_driver_8bpp_l0_st2_asm, 8, 0,  2
+sprite_driver_l_st sprite_driver_8bpp_l0_st3_asm, 8, 0,  3
 
 #ifdef HAVE_ARMV6
 
@@ -594,6 +600,10 @@ sprite_driver_l_st sprite_driver_4bpp_l1_st1_asm, 4, 1,  1
 sprite_driver_l_st sprite_driver_8bpp_l1_std_asm, 8, 1, -1
 sprite_driver_l_st sprite_driver_8bpp_l1_st0_asm, 8, 1,  0
 sprite_driver_l_st sprite_driver_8bpp_l1_st1_asm, 8, 1,  1
+sprite_driver_l_st sprite_driver_4bpp_l1_st2_asm, 4, 1,  2
+sprite_driver_l_st sprite_driver_4bpp_l1_st3_asm, 4, 1,  3
+sprite_driver_l_st sprite_driver_8bpp_l1_st2_asm, 8, 1,  2
+sprite_driver_l_st sprite_driver_8bpp_l1_st3_asm, 8, 1,  3
 
 #endif // HAVE_ARMV6
 

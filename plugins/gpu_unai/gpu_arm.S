@@ -133,10 +133,34 @@
     orr     \p0, \p0, #0x8000
 .endm
 
+@ p0 = p1 - p0, one pixel; msb of input p0 is assumed to be set
+.macro semitrans2 p0 p1 t
+    orr     \p1, \p1, #0x8000
+    sub     \t,  \p1, \p0
+    eor     \p0, \p0, \p1
+    mov     \p1, #0x8400
+    orr     \p1, \p1, #0x0020
+    add     \t,  \t,  \p1
+    and     \p0, \p0, \p1           @ low_bits
+    sub     \p0, \t,  \p0
+    and     \p0, \p0, \p1           @ no borrow
+    sub     \t,  \t,  \p0           @ modulo
+    sub     \p0, \p0, \p0, lsr #5    @ clamp
+    and     \p0, \t,  \p0
+    orr     \p0, \p0, #0x8000
+.endm
+
 .macro semitrans_ mode p0 p1 t
 .if \mode == 0
     semitrans0 \p0, \p1, \t
+.elseif \mode == 2
+    semitrans2 \p0, \p1, \t
 .else
+.if \mode == 3
+    mov     \p0, \p0, lsr #2
+    bic     \p0, \p0, #0x6300
+    bic     \p0, \p0, #0x0018
+.endif
     semitrans1 \p0, \p1, \t
 .endif
 .endm
@@ -1521,7 +1545,7 @@ FUNCTION(clut16_light_asm): @ (u32 *entries, const u16 *clut, u32 bgr0888)
     ldmfd   sp!, {r0,r4-r11,pc}
 .endm
 
-@ semit: -1 off, 0 - mode 0, 1 - mode 1
+@ semit: -1 off, else the blending mode
 .macro poly_4bpp_rows_asm_m name semit
 FUNCTION(\name): @ (struct *rows)
     .cfi_startproc
@@ -1635,6 +1659,8 @@ FUNCTION(\name): @ (struct *rows)
 poly_4bpp_rows_asm_m poly_4bp_rows_std_asm, -1
 poly_4bpp_rows_asm_m poly_4bp_rows_st0_asm,  0
 poly_4bpp_rows_asm_m poly_4bp_rows_st1_asm,  1
+poly_4bpp_rows_asm_m poly_4bp_rows_st2_asm,  2
+poly_4bpp_rows_asm_m poly_4bp_rows_st3_asm,  3
 
 @ entry: 0 not lit yet, 1 transparent, else colour | 0x10000
 FUNCTION(poly_8bp_rows_std_asm): @ (struct *rows)
@@ -2055,6 +2081,8 @@ FUNCTION(\name): @ (struct *rows)
 poly_g_rows_asm_m poly_4bp_g_rows_std_asm, 4, -1
 poly_g_rows_asm_m poly_4bp_g_rows_st0_asm, 4,  0
 poly_g_rows_asm_m poly_4bp_g_rows_st1_asm, 4,  1
+poly_g_rows_asm_m poly_4bp_g_rows_st2_asm, 4,  2
+poly_g_rows_asm_m poly_4bp_g_rows_st3_asm, 4,  3
 poly_g_rows_asm_m poly_8bp_g_rows_std_asm, 8, -1
 
 @ Untextured. Short spans are common, and the pairs take long to set up.

@@ -272,7 +272,7 @@ static struct {
 typedef void (*PolyRowsFn)(void *);
 
 #ifndef PS1_NO_DIAG
-int unai_lit = 255;  // flat: 1 - 4bpp, 2 - 8bpp; Gouraud: 4 - 4bpp, 8 - 8bpp; 16 - untextured; 32 - 4bpp blend 1; 64 - set-up;
+int unai_lit = 255;  // flat: 1 - 4bpp, 2 - 8bpp; Gouraud: 4 - 4bpp, 8 - 8bpp; 16 - untextured; 32 - 4bpp blend 1..3; 64 - set-up;
                      // 128 - display lists
 #else
 static const int unai_lit = 255;
@@ -359,7 +359,8 @@ static PolyRowsFn polyRowsFor(PP span)
 	static const struct { u8 driver, lit; } kinds[] = {
 		{ 0x00, 16 }, { 0x81, 16 },
 		{ 0x21, 1 }, { 0x20, 1 }, { 0x23, 1 }, { 0x22, 1 }, { 0x2b, 32 }, { 0x2a, 32 },
-		{ 0xa1, 4 }, { 0xa3, 4 }, { 0xab, 32 }, { 0x41, 2 }, { 0x40, 2 }, { 0xc1, 8 }
+		{ 0x33, 32 }, { 0x32, 32 }, { 0x3b, 32 }, { 0x3a, 32 },
+		{ 0xa1, 4 }, { 0xa3, 4 }, { 0xab, 32 }, { 0xb3, 32 }, { 0xbb, 32 }, { 0x41, 2 }, { 0x40, 2 }, { 0xc1, 8 }
 	};
 	const int count = sizeof(kinds) / sizeof(kinds[0]);
 	static PP last;
@@ -388,9 +389,15 @@ static PolyRowsFn polyRowsFor(PP span)
 	case 0x22: polyRows4(place, neutral); return poly_4bp_rows_st0_asm;
 	case 0x2b: polyRows4(place, light); return poly_4bp_rows_st1_asm;
 	case 0x2a: polyRows4(place, neutral); return poly_4bp_rows_st1_asm;
+	case 0x33: polyRows4(place, light); return poly_4bp_rows_st2_asm;
+	case 0x32: polyRows4(place, neutral); return poly_4bp_rows_st2_asm;
+	case 0x3b: polyRows4(place, light); return poly_4bp_rows_st3_asm;
+	case 0x3a: polyRows4(place, neutral); return poly_4bp_rows_st3_asm;
 	case 0xa1: polyRows4G(place); return poly_4bp_g_rows_std_asm;
 	case 0xa3: polyRows4G(place); return poly_4bp_g_rows_st0_asm;
 	case 0xab: polyRows4G(place); return poly_4bp_g_rows_st1_asm;
+	case 0xb3: polyRows4G(place); return poly_4bp_g_rows_st2_asm;
+	case 0xbb: polyRows4G(place); return poly_4bp_g_rows_st3_asm;
 	case 0x41: return polyRows8(clut, light);
 	case 0x40: polyRows.entries = (const u32 *)clut; return poly_8bp_l0_rows_std_asm;
 	default:   polyRows.entries = (const u32 *)clut; return poly_8bp_g_rows_std_asm;
@@ -684,8 +691,8 @@ static bool polyDrawPacket(const le32_t *list, u32 cmd)
 	static const PolyRowsFn loops[64] = {
 		ROWS4(poly_4bp_rows_std_asm), ROWS4(poly_8bp_rows_std_asm), ROWS0, ROWS0,
 		ROWS4(poly_4bp_g_rows_std_asm), ROWS4(poly_8bp_g_rows_std_asm), ROWS0, ROWS0,
-		poly_4bp_rows_st0_asm, poly_4bp_rows_st1_asm, NULL, NULL, ROWS0, ROWS0, ROWS0,
-		poly_4bp_g_rows_st0_asm, poly_4bp_g_rows_st1_asm, NULL, NULL, ROWS0, ROWS0, ROWS0
+		poly_4bp_rows_st0_asm, poly_4bp_rows_st1_asm, poly_4bp_rows_st2_asm, poly_4bp_rows_st3_asm, ROWS0, ROWS0, ROWS0,
+		poly_4bp_g_rows_st0_asm, poly_4bp_g_rows_st1_asm, poly_4bp_g_rows_st2_asm, poly_4bp_g_rows_st3_asm, ROWS0, ROWS0, ROWS0
 	};
 #undef ROWS4
 #undef ROWS0

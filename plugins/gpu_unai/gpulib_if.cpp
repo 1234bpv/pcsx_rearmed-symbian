@@ -410,6 +410,31 @@ static void glr_send(u32 cmd)
   glrPrim(cmd, (const unsigned *)&gpu_unai.PacketBuffer, st);
 }
 
+// 1 to 15 words
+static inline void copy_packet(le32_t *dst, const le32_t *src, u32 words)
+{
+#ifdef HAVE_ARMV6
+  asm volatile(
+    "  movs r3, %2, lsl #29\n"
+    "  ldmcsia %1!, {r3-r6}\n"
+    "  stmcsia %0!, {r3-r6}\n"
+    "  ldmcsia %1!, {r3-r6}\n"
+    "  stmcsia %0!, {r3-r6}\n"
+    "  ldmmiia %1!, {r3-r6}\n"
+    "  stmmiia %0!, {r3-r6}\n"
+    "  movs r3, %2, lsl #31\n"
+    "  ldmcsia %1!, {r3,r4}\n"
+    "  stmcsia %0!, {r3,r4}\n"
+    "  ldrmi r3, [%1]\n"
+    "  strmi r3, [%0]\n"
+    : "+r" (dst), "+r" (src) : "r" (words)
+    : "r3", "r4", "r5", "r6", "cc", "memory");
+#else
+  for (u32 i = 0; i < words; i++)
+    dst[i] = src[i];
+#endif
+}
+
 int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
  int *cycles_sum_out, int *cycles_last, int *last_cmd)
 {
@@ -456,9 +481,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
     }
 
     #define PRIM cmd
-    gpu_unai.PacketBuffer.U4[0] = list[0];
-    for (i = 1; i <= len; i++)
-      gpu_unai.PacketBuffer.U4[i] = list[i];
+    copy_packet(gpu_unai.PacketBuffer.U4, list, len + 1);
 
     PtrUnion packet;
     packet.ptr = (void*)&gpu_unai.PacketBuffer;

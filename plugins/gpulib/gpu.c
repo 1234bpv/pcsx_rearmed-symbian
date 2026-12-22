@@ -527,6 +527,38 @@ void cpy_mask(uint16_t *dst, const uint16_t *src, int l, uint32_t r6)
   }
 }
 
+#ifdef HAVE_ARMV6
+// Whole words into a rectangle of VRAM; narrow pictures are too short for memcpy().
+static noinline void copy_rows(uint16_t *dst, const void *src, int words, int rows)
+{
+  int left;
+  asm volatile(
+    "0:\n"
+    "  mov %[left], %[words]\n"
+    "1:\n"
+    "  subs %[left], %[left], #8\n"
+    "  ldmgeia %[src]!, {r4-r9,r12,lr}\n"
+    "  stmgeia %[dst]!, {r4-r9,r12,lr}\n"
+    "  bgt 1b\n"
+    "  beq 2f\n"
+    "  movs r4, %[left], lsl #30\n"
+    "  ldmcsia %[src]!, {r5-r8}\n"
+    "  stmcsia %[dst]!, {r5-r8}\n"
+    "  ldmmiia %[src]!, {r5,r6}\n"
+    "  stmmiia %[dst]!, {r5,r6}\n"
+    "  tst %[left], #1\n"
+    "  ldrne r5, [%[src]], #4\n"
+    "  strne r5, [%[dst]], #4\n"
+    "2:\n"
+    "  subs %[rows], %[rows], #1\n"
+    "  add %[dst], %[dst], %[skip]\n"
+    "  bne 0b\n"
+    : [dst] "+r" (dst), [src] "+r" (src), [rows] "+r" (rows), [left] "=&r" (left)
+    : [words] "r" (words), [skip] "r" (2048 - words * 4)
+    : "r4", "r5", "r6", "r7", "r8", "r9", "r12", "lr", "cc", "memory");
+}
+#endif
+
 static int do_vram_io(struct psx_gpu *gpu, uint32_t *data, int count, int is_read)
 {
   int count_initial = count;
@@ -568,6 +600,23 @@ static int do_vram_io(struct psx_gpu *gpu, uint32_t *data, int count, int is_rea
     count -= l;
   }
 
+#ifdef HAVE_ARMV6
+  if (!is_read && !r6 && !(((uintptr_t)sdata & 2) | ((x | w) & 1)) && x + w <= 1024) {
+    while (h > 0 && count >= w) {
+      int rows = h;
+      if (rows * w > count)
+        rows = count / w;
+      y &= 511;
+      if (rows > 512 - y)
+        rows = 512 - y;
+      copy_rows(VRAM_MEM_XY(vram, x, y), sdata, w / 2, rows);
+      sdata += w * rows;
+      count -= w * rows;
+      y += rows;
+      h -= rows;
+    }
+  }
+#endif
   for (; h > 0 && count >= w; sdata += w, count -= w, y++, h--) {
     y &= 511;
     do_vram_line(vram, x, y, sdata, w, is_read, r6);
@@ -1110,7 +1159,22 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
     }
 
     if (len) {
-      left = do_cmd_buffer(&gpu, list + 1, len, &gpu.chain_cycles_sum, &gpu.chain_cycles_last);
+      left = len;
+      if ((LE32TOH(list[1]) >> 29) - 1u < 3u && !gpu.dma.h && !gpu.frameskip.active
+          && !gpu_async_enabled(&gpu)) {
+        // Mostly a packet is one primitive, for the renderer.
+        uint32_t old_e3 = gpu.ex_regs[3];
+        int cmd;
+        left -= renderer_do_cmd_list(list + 1, len, gpu.ex_regs,
+                  &gpu.chain_cycles_sum, &gpu.chain_cycles_last, &cmd);
+        if (unlikely(old_e3 != gpu.ex_regs[3]))
+          check_draw_to_display(&gpu);
+        gpu.state.fb_dirty_display_area |= gpu.state.draw_display_intersect;
+        gpu.state.fb_dirty = 1;
+      }
+      if (left)
+        left = do_cmd_buffer(&gpu, list + 1 + len - left, left,
+                 &gpu.chain_cycles_sum, &gpu.chain_cycles_last);
       if (left) {
         memcpy(gpu.cmd_buffer, list + 1 + len - left, left * 4);
         gpu.cmd_len = left;

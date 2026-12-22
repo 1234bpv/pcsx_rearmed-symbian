@@ -1437,31 +1437,74 @@ FUNCTION(clut16_light_asm): @ (u32 *entries, const u16 *clut, u32 bgr0888)
     ldmfd   sp!, {r4-r7,pc}
     .cfi_endproc
 
-@ r0: dst          r6 : mask_v00u (u mask << 10 when v is constant)
-@ r1: src_texels   r7 : v
-@ r2: last pixel   r8 : v_inc
-@ r3: lit entries  r9 : shift of the texel in its word | masked u
-@ r4: u            r10: 0x1c
-@ r5: u_inc        r11: 0x0f
+@ Whole triangle halves for flat light: the row loop and the span in one piece, so that
+@ short spans pay for neither a call nor the reloading of the parameters.
+@ The CLUT is lit ahead (4bpp) or on the first use of an entry (8bpp).
+@ struct: 00 u, x3, x4, v    advanced here; x3, x4 have 0x3ff added, u, v have 0x200 added
+@         10 du3, dx3, dx4, dv3
+@         20 src, entries, u_inc, mask, v_inc, dst-2, xmin, xmax
+@         40 stride, rows, clut, light
+
+@ out: r0: dst-2, r2: last pixel, r1: src, r3: entries, r4: u, r5: u_inc, r6: mask, r7: v, r8: v_inc
+.macro poly_row_begin_m
+    ldr     r12,[sp]
+    ldmia   r12,{r4-r11}       @ u, x3, x4, v, du3, dx3, dx4, dv3
+    add     r8, r8, r4
+    add     r9, r9, r5
+    add     r10,r10,r6
+    add     r11,r11,r7
+    stmia   r12,{r8-r11}
+    mov     r0, r5, asr #10    @ xa
+    cmp     r0, r6, asr #10
+    bge     90f
+    mvn     lr, r5, lsl #22    @ the distance to the first pixel centre
+    mov     r2, r6, asr #10    @ xb
+    add     r12,r12,#0x20
+    ldmia   r12,{r1,r3,r5,r6,r8-r11}
+    mov     lr, lr, lsr #22
+    mul     r12,r5, lr
+    mul     lr, r8, lr
+    add     r4, r4, r12,asr #10
+    subs    r12,r10,r0         @ clip on the left
+    add     r7, r7, lr, asr #10
+    mlagt   r4, r5, r12,r4
+    mlagt   r7, r8, r12,r7
+    movgt   r0, r10
+    cmp     r2, r11
+    movgt   r2, r11
+    cmp     r0, r2
+    bge     90f
+    add     r0, r9, r0, lsl #1
+    add     r2, r9, r2, lsl #1
+.endm
+
+.macro poly_row_end_m
+90:
+    ldr     r12,[sp]
+    ldr     r9, [r12,#0x34]    @ dst
+    ldr     r10,[r12,#0x40]    @ stride
+    ldr     r11,[r12,#0x44]    @ rows
+    add     r9, r9, r10
+    str     r9, [r12,#0x34]
+    subs    r11,r11,#1
+    str     r11,[r12,#0x44]
+    bne     1b
+    ldmfd   sp!, {r0,r4-r11,pc}
+.endm
+
 @ semit: -1 off, 0 - mode 0
-.macro poly_4bpp_lit_asm_m name semit
-FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count)
+.macro poly_4bpp_rows_asm_m name semit
+FUNCTION(\name): @ (struct *rows)
     .cfi_startproc
-    stmfd   sp!, {r4-r11,lr}
-    .cfi_def_cfa_offset 4*9
-    .cfi_rel_offset lr, 4*8
-    add     r12,r1, #4
-    ldmia   r12,{r3, r4, r7, r12} @ lit entries, u, v, mask_v00u
-    ldr     r5, [r1, #0x18]    @ u_inc
-    ldr     r8, [r1, #0x1c]    @ v_inc
-    ldr     r1, [r1]           @ src
-    bic     r6, r12,#7         @ bits 0..2 of u never reach the word address
-    sub     r0, r0, #2         @ adjust for loop
-    add     r2, r0, r2, lsl #1
+    stmfd   sp!, {r0,r4-r11,lr}
+    .cfi_def_cfa_offset 4*10
+    .cfi_rel_offset lr, 4*9
+1:
+    poly_row_begin_m
+    tst     r8, r8
     mov     r10,#0x1c
     mov     r11,#0x0f
     and     lr, r7, r6, lsr #(24-10)
-    tst     r8, r8
     bne     10f @ use_vinc
 
     @ no_vinc:
@@ -1483,17 +1526,17 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count)
 .if \semit < 0
     strhne  r12,[r0]
 .else
-    beq     2f
+    beq     3f
     ldrhmi  lr, [r0]
-    bpl     1f
+    bpl     2f
     semitrans0 r12, lr, r8
-1:
-    strh    r12,[r0]
 2:
+    strh    r12,[r0]
+3:
 .endif
     cmp     r0, r2
     bne     0b
-    ldmfd   sp!, {r4-r11,pc}
+    b       90f
 
 10: @ use_vinc:
     and     r9, r4, r6, lsl #10
@@ -1512,49 +1555,36 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count)
 .if \semit < 0
     strhne  r12,[r0]
 .else
-    beq     2f
-    bpl     1f
+    beq     3f
+    bpl     2f
     ldrh    lr, [r0]
     semitrans0 r12, lr, r9
     and     lr, r7, r6, lsr #(24-10)
     and     r9, r4, r6, lsl #10
-1:
-    strh    r12,[r0]
 2:
+    strh    r12,[r0]
+3:
 .endif
     cmp     r0, r2
     bne     0b
-    ldmfd   sp!, {r4-r11,pc}
+    poly_row_end_m
     .cfi_endproc
 .endm
 
-poly_4bpp_lit_asm_m poly_4bp_lit_std_asm, -1
-poly_4bpp_lit_asm_m poly_4bp_lit_st0_asm,  0
+poly_4bpp_rows_asm_m poly_4bp_rows_std_asm, -1
+poly_4bpp_rows_asm_m poly_4bp_rows_st0_asm,  0
 
-@ 256 entries are too many to light ahead, so each one is lit on its first use.
 @ entry: 0 not lit yet, 1 transparent, else colour | 0x10000
-@ r0: dst          r6 : mask_v00u (u mask << 10 when v is constant)
-@ r1: src_texels   r7 : v
-@ r2: last pixel   r8 : v_inc
-@ r3: lit entries  r9 : masked u
-@ r4: u            r10: masked v
-@ r5: u_inc        r12: texel, lr: entry
-FUNCTION(poly_8bp_lit_std_asm): @ (void *d, const gpu_unai_inner_t *inn, int count, const u16 *clut)
+FUNCTION(poly_8bp_rows_std_asm): @ (struct *rows)
     .cfi_startproc
-    stmfd   sp!, {r1,r3-r11,lr}
-    .cfi_def_cfa_offset 4*11
-    .cfi_rel_offset lr, 4*10
-    add     r12,r1, #4
-    ldmia   r12,{r3, r4, r7, r12} @ lit entries, u, v, mask_v00u
-    ldr     r5, [r1, #0x18]    @ u_inc
-    ldr     r8, [r1, #0x1c]    @ v_inc
-    ldr     r1, [r1]           @ src
-    mov     r6, r12
-    sub     r0, r0, #2         @ adjust for loop
-    add     r2, r0, r2, lsl #1
+    stmfd   sp!, {r0,r4-r11,lr}
+    .cfi_def_cfa_offset 4*10
+    .cfi_rel_offset lr, 4*9
+1:
+    poly_row_begin_m
+    tst     r8, r8
     and     r10,r7, r6, lsr #(24-10)
     and     r9, r4, r6, lsl #10
-    tst     r8, r8
     bne     10f @ use_vinc
 
     @ no_vinc:
@@ -1570,11 +1600,11 @@ FUNCTION(poly_8bp_lit_std_asm): @ (void *d, const gpu_unai_inner_t *inn, int cou
     add     r0, r0, #2
     cmp     lr, #1
     blo     20f
-1:
+2:
     strhhi  lr, [r0]
     cmp     r0, r2
     bne     0b
-    ldmfd   sp!, {r1,r3-r11,pc}
+    b       90f
 
 10: @ use_vinc:
     add     lr, r1, r10,lsl #1
@@ -1587,16 +1617,17 @@ FUNCTION(poly_8bp_lit_std_asm): @ (void *d, const gpu_unai_inner_t *inn, int cou
     add     r0, r0, #2
     cmp     lr, #1
     blo     20f
-11:
+3:
     strhhi  lr, [r0]
     cmp     r0, r2
     bne     10b
-    ldmfd   sp!, {r1,r3-r11,pc}
+    b       90f
 
 20: @ light the entry of texel r12
-    ldmia   sp, {r11,lr}       @ inn, clut
+    ldr     lr, [sp]
     stmfd   sp!, {r0-r2,r4,r5}
-    ldr     r11,[r11,#0x24]    @ rbg
+    ldr     r11,[lr, #0x4c]    @ light
+    ldr     lr, [lr, #0x48]    @ clut
     add     lr, lr, r12,lsl #1
     ldrsh   lr, [lr]
     uxtb16  r4, r11            @ blue | red
@@ -1621,10 +1652,328 @@ FUNCTION(poly_8bp_lit_std_asm): @ (void *d, const gpu_unai_inner_t *inn, int cou
     tst     r8, r8
     bne     21f
     cmp     lr, #1
-    b       1b
+    b       2b
 21:
     cmp     lr, #1
-    b       11b
+    b       3b
+    poly_row_end_m
+    .cfi_endproc
+
+@ The same for Gouraud light. More fields of the struct:
+@         50 r, g, b    advanced here, 0x200 added
+@         5c dr3, dg3, db3, dr4, dg4, db4, -, gr16_inc, b16_inc | 0xffff0000
+@ The pixel count sits above b16, so the colour step counts down as well.
+@ 4bpp reads the CLUT split ahead into pairs of g << 16 | r, mask << 31 | visible << 16 | b.
+@ r0: dst          r6 : mask_v00u (u mask << 10 when v is constant)
+@ r1: src_texels   r7 : v         | gr16_inc
+@ r2: count|b16    r8 : v_inc     | b16_inc
+@ r3: clut         r9 : g16|r16
+@ r4: u            r10-r12, lr: scratch
+@ r5: u_inc        stack: gr16_inc, b16_inc, struct
+
+@ out: r0: dst-2, r2: count|b16, r3: xa, r6: count, r9: g16|r16, r12: struct
+@ textured as well: r4: u, r5: u_inc, r7: v, r8: v_inc
+.macro poly_g_row_begin_m tex
+    ldr     r12,[sp, #8]
+    ldmia   r12,{r4-r11}       @ u, x3, x4, v, du3, dx3, dx4, dv3
+    add     r8, r8, r4
+    add     r9, r9, r5
+    add     r10,r10,r6
+    add     r11,r11,r7
+    stmia   r12,{r8-r11}
+    add     lr, r12,#0x50
+    ldmia   lr, {r0-r2,r8-r10} @ r, g, b, dr3, dg3, db3
+    add     r8, r8, r0
+    add     r9, r9, r1
+    add     r10,r10,r2
+    stmia   lr, {r8-r10}
+    mov     r3, r5, asr #10    @ xa
+    cmp     r3, r6, asr #10
+    bge     90f
+    ldrd    r8, r9, [r12,#0x38]
+    mvn     r11,r5, lsl #22    @ the distance to the first pixel centre
+    mov     r6, r6, asr #10    @ xb
+    cmp     r6, r9
+    movgt   r6, r9
+    subs    r10,r8, r3         @ clip on the left
+    movgt   r3, r8
+    movle   r10,#0
+    subs    r6, r6, r3         @ count
+    ble     90f
+    mov     r11,r11,lsr #22
+.if \tex
+    ldr     r5, [r12,#0x28]    @ u_inc
+    ldr     r8, [r12,#0x30]    @ v_inc
+    mla     r4, r5, r10,r4
+    mul     lr, r5, r11
+    mla     r7, r8, r10,r7
+    add     r4, r4, lr, asr #10
+    mul     lr, r8, r11
+    add     r7, r7, lr, asr #10
+.endif
+    ldr     r9, [r12,#0x68]    @ dr4
+    mla     r0, r9, r10,r0
+    mul     lr, r9, r11
+    ldr     r9, [r12,#0x6c]    @ dg4
+    add     r0, r0, lr, asr #10
+    mul     lr, r9, r11
+    mla     r1, r9, r10,r1
+    ldr     r9, [r12,#0x70]    @ db4
+    add     r1, r1, lr, asr #10
+    mul     lr, r9, r11
+    mla     r2, r9, r10,r2
+    mov     r0, r0, lsr #2
+    pkhbt   r9, r0, r1, lsl #14
+    add     r2, r2, lr, asr #10
+    ldr     r0, [r12,#0x34]    @ dst
+    mov     r2, r2, lsr #2
+    pkhbt   r2, r2, r6, lsl #16
+    add     r0, r0, r3, lsl #1
+.endm
+
+.macro poly_g_row_end_m
+90:
+    ldr     r12,[sp, #8]
+    ldr     r9, [r12,#0x34]    @ dst
+    ldr     r10,[r12,#0x40]    @ stride
+    ldr     r11,[r12,#0x44]    @ rows
+    add     r9, r9, r10
+    str     r9, [r12,#0x34]
+    subs    r11,r11,#1
+    str     r11,[r12,#0x44]
+    bne     1b
+    add     sp, sp, #12
+    ldmfd   sp!, {r4-r11,pc}
+.endm
+
+@ in: lr - texel byte, r4 - its u, r10, r11 - the colour steps when they are not in registers
+.macro poly_g_light_m bpp semit gr_inc b_inc
+.if \bpp == 4
+    tst     r4, #1<<10
+    moveq   lr, lr, lsl #3
+    movne   lr, lr, lsr #1
+    and     lr, lr, #0x78
+    add     lr, r3, lr
+.else
+    mov     lr, lr, lsl #1
+.endif
+    uxtb16  r12,r9, ror #8     @ g8|r8
+    uadd16  r9, r9, \gr_inc
+    uxtb    r10,r2, ror #8     @ b8
+    uadd16  r2, r2, \b_inc
+    add     r4, r4, r5
+.if \bpp == 4
+    ldmia   lr, {r11,lr}
+.else
+    ldrsh   lr, [r3, lr]
+.endif
+    add     r0, r0, #2
+    tst     lr, lr
+    beq     3f
+.if \bpp == 4
+    smulbb  r10,lr, r10        @ b
+    smulbb  lr, r11,r12        @ r
+    smultt  r11,r11,r12        @ g
+    usat    r10,#5, r10,asr #7
+    usat    lr, #5, lr, asr #7
+    usat    r11,#5, r11,asr #7
+.else
+    and     r11,lr, #0x7c00
+    smulbb  r10,r11,r10        @ b
+    and     r11,lr, #0x03e0
+    and     lr, lr, #0x001f
+    smulbt  r11,r11,r12        @ g
+    smulbb  lr, lr, r12        @ r
+    usat    r10,#5, r10,asr #17
+    usat    r11,#5, r11,asr #12
+    usat    lr, #5, lr, asr #7
+.endif
+    orrmi   lr, lr, #0x8000
+    orr     lr, lr, r11,lsl #5
+    orr     lr, lr, r10,lsl #10
+.if \semit >= 0
+    ldrhmi  r11,[r0]
+    bpl     2f
+    semitrans0 lr, r11, r12
+2:
+.endif
+    strh    lr, [r0]
+3:
+    cmp     r2, #1<<16
+    bhs     0b
+.endm
+
+.macro poly_g_rows_asm_m name bpp semit
+FUNCTION(\name): @ (struct *rows)
+    .cfi_startproc
+    mov     r2, r0
+    ldrd    r0, r1, [r2, #0x78]
+    stmfd   sp!, {r0-r2,r4-r11,lr}
+    .cfi_def_cfa_offset 4*12
+    .cfi_rel_offset lr, 4*11
+1:
+    poly_g_row_begin_m 1
+    ldr     r1, [r12,#0x20]    @ src
+    ldr     r6, [r12,#0x2c]    @ mask
+    ldr     r3, [r12,#0x24]    @ clut
+    tst     r8, r8
+    bne     10f @ use_vinc
+
+    @ no_vinc:
+    and     lr, r7, r6, lsr #(24-10)
+    ldmia   sp, {r7, r8}       @ gr16_inc, b16_inc
+    add     r1, r1, lr, lsl #1
+    mov     r6, r6, lsl #10
+0:
+    and     r12,r4, r6
+.if \bpp == 4
+    ldrb    lr, [r1, r12, lsr #11]
+.else
+    ldrb    lr, [r1, r12, lsr #10]
+.endif
+    poly_g_light_m \bpp, \semit, r7, r8
+    b       90f
+
+10: @ use_vinc:
+0:
+    and     lr, r7, r6, lsr #(24-10)
+    and     r12,r4, r6, lsl #10
+    add     lr, r1, lr, lsl #1
+    add     r7, r7, r8
+.if \bpp == 4
+    ldrb    lr, [lr, r12, lsr #11]
+.else
+    ldrb    lr, [lr, r12, lsr #10]
+.endif
+    ldrd    r10,r11,[sp]       @ gr16_inc, b16_inc
+    poly_g_light_m \bpp, \semit, r10, r11
+    poly_g_row_end_m
+    .cfi_endproc
+.endm
+
+poly_g_rows_asm_m poly_4bp_g_rows_std_asm, 4, -1
+poly_g_rows_asm_m poly_4bp_g_rows_st0_asm, 4,  0
+poly_g_rows_asm_m poly_8bp_g_rows_std_asm, 8, -1
+
+@ Untextured. Short spans are common, and the pairs take long to set up.
+FUNCTION(poly_utx_g_rows_std_asm): @ (struct *rows)
+    .cfi_startproc
+    mov     r2, r0
+    ldrd    r0, r1, [r2, #0x78]
+    stmfd   sp!, {r0-r2,r4-r11,lr}
+    .cfi_def_cfa_offset 4*12
+    .cfi_rel_offset lr, 4*11
+1:
+    poly_g_row_begin_m 0
+    ldmia   sp, {r7, r8}       @ gr16_inc, b16_inc
+    cmp     r6, #6
+    movhs   r10,r0, lsl #30    @ dst-2: a pair starts here if bit 1 is set
+    blo     0f
+    cmp     r10,#0
+    bmi     3f @ pairs
+0: @ one:
+    uxth    r12,r9
+    mov     lr, r9, lsr #27    @ g
+    mov     r12,r12,lsr #11    @ r
+    uxth    r10,r2
+    orr     r12,r12,lr, lsl #5
+    mov     r10,r10,lsr #11    @ b
+    uadd16  r9, r9, r7
+    orr     r12,r12,r10,lsl #10
+    uadd16  r2, r2, r8
+    strh    r12,[r0, #2]!
+    cmp     r2, #1<<16
+    blo     90f
+    cmp     r6, #6
+    blo     0b
+3: @ pairs, once: the rest of the row
+    add     r0, r0, #2
+    uxth    r1, r9             @ r
+    mov     r3, r9, lsr #16    @ g
+    uxth    r4, r2             @ b
+    mov     r2, r2, lsr #16    @ count
+    uxth    r5, r7
+    mov     r6, r7, lsr #16
+    uxth    r7, r8
+    add     r9, r1, r5
+    add     r12,r3, r6
+    add     lr, r4, r7
+    pkhbt   r1, r1, r9, lsl #16   @ r_next | r
+    pkhbt   r3, r3, r12,lsl #16
+    pkhbt   r4, r4, lr, lsl #16
+    mov     r8, #0x1f
+    pkhbt   r5, r5, r5, lsl #16
+    pkhbt   r6, r6, r6, lsl #16
+    pkhbt   r7, r7, r7, lsl #16
+    pkhbt   r8, r8, r8, lsl #16   @ 0x001f001f
+    uadd16  r5, r5, r5
+    uadd16  r6, r6, r6
+    uadd16  r7, r7, r7
+4:
+    and     r9, r8, r1, lsr #11
+    and     r12,r8, r3, lsr #11
+    and     lr, r8, r4, lsr #11
+    uadd16  r1, r1, r5
+    uadd16  r3, r3, r6
+    uadd16  r4, r4, r7
+    orr     r12,r9, r12,lsl #5
+    orr     r12,r12,lr ,lsl #10
+    subs    r2, r2, #2
+    strpl   r12,[r0], #4
+    bgt     4b
+    strhmi  r12,[r0]
+    poly_g_row_end_m
+    .cfi_endproc
+
+@ One colour: the whole state of the row loop fits into registers. The colour is in light.
+FUNCTION(poly_utx_rows_std_asm): @ (struct *rows)
+    .cfi_startproc
+    stmfd   sp!, {r4-r11,lr}
+    .cfi_def_cfa_offset 4*9
+    .cfi_rel_offset lr, 4*8
+    ldmib   r0, {r4, r5}       @ x3, x4
+    ldr     r6, [r0, #0x14]    @ dx3
+    ldr     r7, [r0, #0x18]    @ dx4
+    add     r12,r0, #0x34
+    ldmia   r12,{r8-r12}       @ dst, xmin, xmax, stride, rows
+    ldr     r2, [r0, #0x4c]
+    add     r8, r8, #2
+    orr     r2, r2, r2, lsl #16
+    mov     r3, r2
+1:
+    mov     r0, r4, asr #10    @ xa
+    mov     r1, r5, asr #10    @ xb
+    cmp     r0, r9
+    movlt   r0, r9
+    cmp     r1, r10
+    movgt   r1, r10
+    add     r4, r4, r6
+    add     r5, r5, r7
+    subs    r1, r1, r0
+    ble     9f
+    add     r0, r8, r0, lsl #1
+    tst     r0, #2
+    subne   r1, r1, #1
+    strhne  r2, [r0], #2
+    subs    r1, r1, #8
+    blo     3f
+2:
+    stmia   r0!,{r2, r3}
+    subs    r1, r1, #8
+    stmia   r0!,{r2, r3}
+    bhs     2b
+3:
+    tst     r1, #4
+    stmiane r0!,{r2, r3}
+    tst     r1, #2
+    strne   r2, [r0], #4
+    tst     r1, #1
+    strhne  r2, [r0]
+9:
+    add     r8, r8, r11
+    subs    r12,r12,#1
+    bne     1b
+    ldmfd   sp!, {r4-r11,pc}
     .cfi_endproc
 
 #endif // HAVE_ARMV6

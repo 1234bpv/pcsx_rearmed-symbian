@@ -19,32 +19,34 @@
 
 #ifdef HAVE_ARMV6
 
-@ mbr: 0bbb bbbb 0ggg gggg 0rrr rrrr r000 0000
-@ mg:  0ggg gggg ...
-@ dither: 2 if on
-@ assumes r0 as dst ptr, dither value at [sp, #8]
-@ assumes and must retain flags from input (tst \rp, \rp)
-.macro modulate dither rp mbr mg t0 t1 t2
+@ mode 0: sprite, legacy scaled RGB5 multipliers
+@ modes 1/2: polygon, independent unsigned RGB8 multipliers in halfwords
+@ mode 2 adds the signed dither row saved by the entry push at [sp, #8]
+@ retain flags from tst \rp, \rp for the mask bit and semitransparency
+.macro modulate mode rp mbr mg t0 t1 t2
     and     \t0, \rp, #0x001f
     and     \t1, \rp, #0x03e0
     and     \t2, \rp, #0x7c00
-    smulbb  \t0, \t0, \mbr       @ -> 0000 0000 0000 orrr  rrxx xxxx xxxx xxxx
-    smulbt  \t1, \t1, \mg        @ -> 0000 000o gggg gxxx  xxxx xxxx xxx0 0000
-    smulbt  \t2, \t2, \mbr       @ -> 00ob bbbb xxxx xxxx  xxxx xx00 0000 0000
-.if \dither == 2
-    ldr     \mg, [sp, #8]        @ dither_val
-    mov     \rp, #0x18
-    and     \rp, \rp, r0, lsl #2
-    mov     \rp, \mg, ror \rp
-    mov     \mg, \mbr, lsl #8    @ restore mg
-    sxtb    \rp, \rp
-    add     \t0, \t0, \rp, lsl #7
-    add     \t1, \t1, \rp, lsl #12
-    add     \t2, \t2, \rp, lsl #17
+    smulbb  \t0, \t0, \mbr
+    smulbt  \t1, \t1, \mg
+    smulbt  \t2, \t2, \mbr
+.if \mode == 2
+    and     \rp, r0, #6          @ x modulo 4, in bytes
+    add     \rp, sp, \rp, lsr #1
+    ldrsb   \rp, [\rp, #8]       @ signed dither * 16, little endian
+    add     \t0, \t0, \rp
+    add     \t1, \t1, \rp, lsl #5
+    add     \t2, \t2, \rp, lsl #10
 .endif
+.if \mode
+    usat    \rp, #5, \t0, asr #7
+    usat    \t1, #5, \t1, asr #12
+    usat    \t2, #5, \t2, asr #17
+.else
     usat    \rp, #5, \t0, asr #14
     usat    \t1, #5, \t1, asr #19
     usat    \t2, #5, \t2, asr #24
+.endif
     orrmi   \rp, \rp, #0x8000
     orr     \rp, \rp, \t1, lsl #5
     orr     \rp, \rp, \t2, lsl #10
@@ -877,10 +879,8 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count[, u32 dv])
     ldr     r12,[r1, #0x1c]    @ v_inc
     pld_    r3                 @ clut
 .if \light
-    mov     r10,r10,lsl #7     @ 0bbb bbbb 0ggg gggg 0rrr rrrr r000 0000
-    bic     r10,r10,#1<<23
-    bic     r10,r10,#1<<15
-    mov     r11,r10,lsl #8     @ 0ggg gggg ...
+    uxtb16  r11, r10, ror #24  @ green in top halfword
+    uxtb16  r10, r10           @ blue | red, no bits from adjacent channels
 .endif
     tst     r12,r12
     ldr     r1, [r1]           @ src
@@ -1324,10 +1324,8 @@ FUNCTION(poly_4bp_l1d0m0std_asm): @ (void *d, const gpu_unai_inner_t *inn, int c
     mov     r6, r12            @ mask_v00u
     ldr     r12,[r1, #0x1c]    @ v_inc
     pld_    r3                 @ clut
-    mov     r10,r10,lsl #7     @ 0bbb bbbb 0ggg gggg 0rrr rrrr r000 0000
-    bic     r10,r10,#1<<23
-    bic     r10,r10,#1<<15
-    mov     r11,r10,lsl #8     @ 0ggg gggg ...
+    uxtb16  r11, r10, ror #24  @ green in top halfword
+    uxtb16  r10, r10           @ blue | red, no bits from adjacent channels
     tst     r12,r12
     ldr     r1, [r1]           @ src
     sub     r0, r0, #2         @ adjust for loop
@@ -1356,18 +1354,7 @@ FUNCTION(poly_4bp_l1d0m0std_asm): @ (void *d, const gpu_unai_inner_t *inn, int c
     add     r0, r0, #2
     tst     r12,r12
     beq     0b
-    and     r7, r12, #0x001f
-    and     r8, r12, #0x03e0
-    and     lr, r12, #0x7c00
-    smulbb  r7, r7, r10
-    smulbt  r8, r8, r11
-    smulbt  lr, lr, r10
-    usat    r12,#5, r7, asr #14
-    usat    r8, #5, r8, asr #19
-    usat    lr, #5, lr, asr #24
-    orrmi   r12,r12,#0x8000
-    orr     r12,r12,r8, lsl #5
-    orr     r12,r12,lr, lsl #10
+    modulate 1, r12, r10, r11, r7, r8, lr
     strh    r12,[r0]
     b       0b
 1:
@@ -1406,19 +1393,8 @@ FUNCTION(poly_4bp_l1d0m0std_asm): @ (void *d, const gpu_unai_inner_t *inn, int c
     ldrsh   r12,[r3, r12]         @ the pixel
     tst     r12,r12
     beq     0b
-    and     r5, r12, #0x001f
-    and     r6, r12, #0x03e0
-    and     lr, r12, #0x7c00
-    smulbb  r5, r5, r10
-    smulbt  r6, r6, r11
-    smulbt  lr, lr, r10
-    usat    r12,#5, r5, asr #14
-    usat    r6, #5, r6, asr #19
-    usat    lr, #5, lr, asr #24
-    orrmi   r12,r12,#0x8000
-    orr     r12,r12,r6, lsl #5
-    ldmia   sp, {r5,r6}           @ r5/r6 are free again
-    orr     r12,r12,lr, lsl #10
+    modulate 1, r12, r10, r11, r5, r6, lr
+    ldmia   sp, {r5,r6}
     strh    r12,[r0]
     b       0b
 1:

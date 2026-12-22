@@ -58,6 +58,7 @@ void sprite_driver_8bpp_l1_st1_asm(void *pPixel, const u8 *pTxt_base,
 void clut16_light_asm(u32 *entries, const void *clut, u32 bgr0888);
 void poly_4bp_lit_std_asm(void *d, const struct gpu_unai_inner_t *inn, int count);
 void poly_4bp_lit_st0_asm(void *d, const struct gpu_unai_inner_t *inn, int count);
+void poly_8bp_lit_std_asm(void *d, const struct gpu_unai_inner_t *inn, int count, const void *clut);
 void poly_utx_l0d0m0st2_asm(void *d, const struct gpu_unai_inner_t *inn, int count);
 void poly_utx_g1d0m0std_asm(void *d, const struct gpu_unai_inner_t *inn, int count);
 void poly_utx_g1d1m0std_asm(void *d, const struct gpu_unai_inner_t *inn, int count, u32 dv);

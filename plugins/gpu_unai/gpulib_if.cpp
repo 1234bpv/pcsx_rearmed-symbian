@@ -322,12 +322,14 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, u32 cmd_word)
       // GP0(E3h) - Set Drawing Area top left (X1,Y1)
       gpu_unai.DrawingArea[0] = cmd_word         & 0x3FF;
       gpu_unai.DrawingArea[1] = (cmd_word >> 10) & 0x3FF;
+      polyLit8Drop();
     } break;
 
     case 4: {
       // GP0(E4h) - Set Drawing Area bottom right (X2,Y2)
       gpu_unai.DrawingArea[2] = (cmd_word         & 0x3FF) + 1;
       gpu_unai.DrawingArea[3] = ((cmd_word >> 10) & 0x3FF) + 1;
+      polyLit8Drop();
     } break;
 
     case 5: {
@@ -472,6 +474,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
     {
       case 0x02:
         gpuClearImage(packet);
+        polyLit8Drop();
         // Fill also overwrites VRAM, and thus might affect a texture page
         // or palette: the unpacked page cache must be notified about it.
         if (glrInvalidateRect)
@@ -1043,6 +1046,7 @@ void renderer_sync_ecmds(u32 *ecmds_)
 // the entire working set had to be unpacked anew.
 void renderer_update_caches(int x, int y, int w, int h, int state_changed)
 {
+  polyLit8Drop();
   if (glrInvalidateRect)
     glrInvalidateRect(x, y, w, h);
 }

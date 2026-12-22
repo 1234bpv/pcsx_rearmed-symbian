@@ -1531,6 +1531,102 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count)
 poly_4bpp_lit_asm_m poly_4bp_lit_std_asm, -1
 poly_4bpp_lit_asm_m poly_4bp_lit_st0_asm,  0
 
+@ 256 entries are too many to light ahead, so each one is lit on its first use.
+@ entry: 0 not lit yet, 1 transparent, else colour | 0x10000
+@ r0: dst          r6 : mask_v00u (u mask << 10 when v is constant)
+@ r1: src_texels   r7 : v
+@ r2: last pixel   r8 : v_inc
+@ r3: lit entries  r9 : masked u
+@ r4: u            r10: masked v
+@ r5: u_inc        r12: texel, lr: entry
+FUNCTION(poly_8bp_lit_std_asm): @ (void *d, const gpu_unai_inner_t *inn, int count, const u16 *clut)
+    .cfi_startproc
+    stmfd   sp!, {r1,r3-r11,lr}
+    .cfi_def_cfa_offset 4*11
+    .cfi_rel_offset lr, 4*10
+    add     r12,r1, #4
+    ldmia   r12,{r3, r4, r7, r12} @ lit entries, u, v, mask_v00u
+    ldr     r5, [r1, #0x18]    @ u_inc
+    ldr     r8, [r1, #0x1c]    @ v_inc
+    ldr     r1, [r1]           @ src
+    mov     r6, r12
+    sub     r0, r0, #2         @ adjust for loop
+    add     r2, r0, r2, lsl #1
+    and     r10,r7, r6, lsr #(24-10)
+    and     r9, r4, r6, lsl #10
+    tst     r8, r8
+    bne     10f @ use_vinc
+
+    @ no_vinc:
+    add     r1, r1, r10,lsl #1
+    mov     r6, r6, lsl #10
+    add     r12,r1, r9, lsr #10
+    pld_    r12,#2048          @ next line
+0:
+    ldrb    r12,[r1, r9, lsr #10]
+    add     r4, r4, r5
+    and     r9, r4, r6
+    ldr     lr, [r3, r12, lsl #2]
+    add     r0, r0, #2
+    cmp     lr, #1
+    blo     20f
+1:
+    strhhi  lr, [r0]
+    cmp     r0, r2
+    bne     0b
+    ldmfd   sp!, {r1,r3-r11,pc}
+
+10: @ use_vinc:
+    add     lr, r1, r10,lsl #1
+    ldrb    r12,[lr, r9, lsr #10]
+    add     r4, r4, r5
+    add     r7, r7, r8
+    ldr     lr, [r3, r12, lsl #2]
+    and     r10,r7, r6, lsr #(24-10)
+    and     r9, r4, r6, lsl #10
+    add     r0, r0, #2
+    cmp     lr, #1
+    blo     20f
+11:
+    strhhi  lr, [r0]
+    cmp     r0, r2
+    bne     10b
+    ldmfd   sp!, {r1,r3-r11,pc}
+
+20: @ light the entry of texel r12
+    ldmia   sp, {r11,lr}       @ inn, clut
+    stmfd   sp!, {r0-r2,r4,r5}
+    ldr     r11,[r11,#0x24]    @ rbg
+    add     lr, lr, r12,lsl #1
+    ldrsh   lr, [lr]
+    uxtb16  r4, r11            @ blue | red
+    uxtb16  r5, r11,ror #24    @ green in top halfword
+    and     r0, lr, #0x001f
+    and     r1, lr, #0x03e0
+    and     r2, lr, #0x7c00
+    smulbb  r0, r0, r4
+    smulbt  r1, r1, r5
+    smulbt  r2, r2, r4
+    tst     lr, lr
+    usat    r0, #5, r0, asr #7
+    usat    r1, #5, r1, asr #12
+    usat    r2, #5, r2, asr #17
+    orrne   r0, r0, #0x10000
+    orreq   r0, r0, #1
+    orrmi   r0, r0, #0x8000
+    orr     r0, r0, r1, lsl #5
+    orr     lr, r0, r2, lsl #10
+    ldmfd   sp!, {r0-r2,r4,r5}
+    str     lr, [r3, r12, lsl #2]
+    tst     r8, r8
+    bne     21f
+    cmp     lr, #1
+    b       1b
+21:
+    cmp     lr, #1
+    b       11b
+    .cfi_endproc
+
 #endif // HAVE_ARMV6
 
 #ifdef __ELF__

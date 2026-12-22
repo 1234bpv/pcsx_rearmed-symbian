@@ -410,10 +410,18 @@ static struct {
 	u32 light;
 } polyLit __attribute__((aligned(32))) = { {0}, {0}, ~0u };
 
+// 256 entries are too many to compare or to light ahead: the key is the CLUT
+//  address, and whatever writes VRAM has to call polyLit8Drop().
+static struct {
+	u32 entries[256];
+	const le16_t *clut;
+	u32 light;
+} polyLit8 __attribute__((aligned(32)));
+
 #ifndef PS1_NO_DIAG
-int unai_lit = 1;
+int unai_lit = 3;
 #else
-static const int unai_lit = 1;
+static const int unai_lit = 3;
 #endif
 
 template<int CF>
@@ -427,9 +435,39 @@ static void PolySpanLit(const gpu_unai_t &gpu_unai, le16_t *pDst, u32 count, s32
 	else        poly_4bp_lit_std_asm(pDst, &gpu_unai.inn, count);
 }
 
+static void PolySpanLit8(const gpu_unai_t &gpu_unai, le16_t *pDst, u32 count, s32 y)
+{
+#ifndef PS1_NO_DIAG
+	if (unai_dstFlat) pDst = unai_dstBuf;
+#endif
+	UNAI_CF_RECORD(0x41, count, 1);
+	poly_8bp_lit_std_asm(pDst, &gpu_unai.inn, count, polyLit8.clut);
+}
+
+static PP polyLightClut8(PP span, const le16_t *clut)
+{
+	const u32 light = gpu_unai.inn.bgr0888 & 0xffffff;
+	const int pos = clut - (const le16_t *)gpu_unai.vram;
+	const int x = pos & (FRAME_WIDTH - 1), y = pos / FRAME_WIDTH;
+	// Drawing may repaint a CLUT that lies inside the drawing area.
+	if (x > FRAME_WIDTH - 256 ||
+	    (y >= gpu_unai.DrawingArea[1] && y < gpu_unai.DrawingArea[3] &&
+	     x < gpu_unai.DrawingArea[2] && x + 256 > gpu_unai.DrawingArea[0]))
+		return span;
+	if (polyLit8.clut != clut || polyLit8.light != light) {
+		memset(polyLit8.entries, 0, sizeof(polyLit8.entries));
+		polyLit8.clut = clut;
+		polyLit8.light = light;
+	}
+	gpu_unai.inn.CBA = (le16_t *)polyLit8.entries;
+	return PolySpanLit8;
+}
+
 // Returns the span to use. Skipping small polygons made no measurable difference.
 static PP polyLightClut(PP span, const le16_t *clut)
 {
+	if (span == gpuPolySpanDrivers[0x41] && (unai_lit & 2))
+		return polyLightClut8(span, clut);
 	const bool blend = span == gpuPolySpanDrivers[0x23];
 	if ((!blend && span != gpuPolySpanDrivers[0x21]) || !(unai_lit & 1))
 		return span;
@@ -450,6 +488,10 @@ static PP polyLightClut(PP span, const le16_t *clut)
 		return PolySpanLit<0x23>;
 	return PolySpanLit<0x21>;
 }
+
+static inline void polyLit8Drop() { polyLit8.clut = NULL; }
+#else
+static inline void polyLit8Drop() {}
 #endif
 
 /*----------------------------------------------------------------------

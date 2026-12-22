@@ -144,10 +144,6 @@ struct rearmed_cbs;
 int  renderer_do_cmd_list(uint32_t *list, int count, uint32_t *ex_regs,
 	int *cycles_sum, int *cycles_last, int *last_cmd);
 
-int  renderer_begin_polygons(void);
-int  renderer_do_polygon(uint32_t *list, int count, uint32_t *ex_regs,
-	int *cycles_sum, int *cycles_last);
-
 int  renderer_init(void);
 void renderer_finish(void);
 void renderer_sync_ecmds(uint32_t * ecmds);

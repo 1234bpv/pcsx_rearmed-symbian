@@ -1026,27 +1026,6 @@ breakloop:
   return list - list_start;
 }
 
-// Display lists mostly hold one polygon a packet: a short way for these, between two calls of
-//  renderer_do_cmd_list(). Nothing but the texture page changes there.
-int renderer_begin_polygons(void)
-{
-  return !IS_OLD_RENDERER() && !unai_glr && polyBegin();
-}
-
-int renderer_do_polygon(uint32_t *list, int count, uint32_t *ex_regs, int *cycles_sum, int *cycles_last)
-{
-  static const u8 cycles[4] = {
-    gput_poly_base(), gput_poly_base_t(), gput_poly_base_g(), gput_poly_base_gt()
-  };
-  const u32 cmd = LE32TOH(list[0]) >> 24;
-
-  if (count != cmd_lengths[cmd] + 1 || !polyDrawPacket((const le32_t *)list, cmd))
-    return 0;
-  ex_regs[1] = (ex_regs[1] & ~0x1ff) | (gpu_unai.GPU_GP1 & 0x1ff);
-  gput_sum(*cycles_sum, *cycles_last, cycles[(cmd >> 2 & 1) | (cmd >> 3 & 2)]);
-  return 1;
-}
-
 void renderer_sync_ecmds(u32 *ecmds_)
 {
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__

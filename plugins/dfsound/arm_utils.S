@@ -156,6 +156,36 @@ FUNCTION(mix_chan_rvb): @ (int *SSumLR, int count, int lv, int rv, int *rvb)
 
 #ifdef HAVE_ARMV6
 
+@ Mix the CD sound and keep a copy of it in the capture buffer, two samples at a time.
+FUNCTION(mix_cd): @ (int *SSumLR, const int *src, short *cd_copy, int count, int l_gains, int r_gains)
+    ldr         r12,[sp]
+    stmfd       sp!, {r4-r11,lr}
+    ldr         lr, [sp, #9*4+4]
+0:
+    ldmia       r1!, {r4,r5}
+    ldmia       r0, {r6-r9}
+    smuad       r10,r4, r12
+    smuad       r11,r4, lr
+    ssat        r10,#16,r10,asr #15
+    ssat        r11,#16,r11,asr #15
+    add         r6, r10
+    add         r7, r11
+    smuad       r10,r5, r12
+    smuad       r11,r5, lr
+    ssat        r10,#16,r10,asr #15
+    ssat        r11,#16,r11,asr #15
+    add         r8, r10
+    add         r9, r11
+    pkhbt       r10,r4, r5, lsl #16
+    pkhtb       r11,r5, r4, asr #16
+    str         r11,[r2, #0x400]
+    str         r10,[r2], #4
+    subs        r3, #2
+    stmia       r0!, {r6-r9}
+    bgt         0b
+    ldmfd       sp!, {r4-r11,pc}
+
+
 @ Take samples at a fixed step while the position is inside the block of 28.
 @ in: r3 -> position, 16.16, updated; out: r0: the end of what was written
 FUNCTION(hold_samples): @ (int *dst, int *end, const short *block, int *pos, int sinc)

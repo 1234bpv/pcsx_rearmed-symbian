@@ -72,16 +72,88 @@ INLINE void SkipCD(int ns_to, int decode_pos)
  spu.XALastVal = 0;
 }
 
-INLINE void MixCD(int *SSumLR, int *RVB, int ns_to, int decode_pos)
+#ifdef HAVE_ARMV6
+// asm code; count is even and above 0, cd_copy is aligned to a word, gains are pairs of s16
+extern void mix_cd(int *SSumLR, const unsigned int *src, unsigned short *cd_copy,
+  int count, int l_gains, int r_gains);
+#endif
+
+// Play from the ring of XA or CDDA, an empty one repeats the last value.
+static noinline void mix_cd_ring(int *SSumLR, int *RVB, int ns_to, int cursor,
+  unsigned int **ring_play, const unsigned int *feed,
+  unsigned int *start, const unsigned int *end)
 {
  int vll = spu.iLeftXAVol * spu.cdv.ll >> 7;
  int vrl = spu.iLeftXAVol * spu.cdv.rl >> 7;
  int vlr = spu.iRightXAVol * spu.cdv.lr >> 7;
  int vrr = spu.iRightXAVol * spu.cdv.rr >> 7;
- int cursor = decode_pos;
- int l1, r1, l, r;
- int ns;
+ unsigned short *mem = spu.spuMem;
+ unsigned int *play = *ring_play;
  uint32_t v = spu.XALastVal;
+ int ctrl = spu.spuCtrl;
+ int l1, r1, l, r;
+#ifdef HAVE_ARMV6
+ int packed = !(((vll + 0x8000) | (vrl + 0x8000) | (vlr + 0x8000) | (vrr + 0x8000)) & ~0xffff)
+   && (ctrl & (CTRL_CD | CTRL_CDREVERB)) == CTRL_CD;
+#endif
+
+ while (ns_to > 0)
+  {
+#ifdef HAVE_ARMV6
+   if (packed && !(cursor & 1))
+    {
+     int count = (play <= feed ? feed : end) - play;
+     if (count > ns_to) count = ns_to;
+     if (count > 0x200 - cursor) count = 0x200 - cursor;
+     count &= ~1;
+     if (count > 0)
+      {
+       mix_cd(SSumLR, play, &mem[cursor], count,
+         (vll & 0xffff) | (vrl << 16), (vlr & 0xffff) | (vrr << 16));
+       SSumLR += count * 2;
+       cursor = (cursor + count) & 0x1ff;
+       ns_to -= count;
+       play += count;
+       v = play[-1];
+       if (play == end) play = start;
+       continue;
+      }
+    }
+#endif
+   if (play != feed) v = *play++;
+   if (play == end) play = start;
+
+   l1 = (short)v, r1 = (short)(v >> 16);
+   l = (l1 * vll + r1 * vrl) >> 15;
+   r = (r1 * vrr + l1 * vlr) >> 15;
+   ssat32_to_16(l);
+   ssat32_to_16(r);
+   if (ctrl & CTRL_CD)
+    {
+     SSumLR[0] += l;
+     SSumLR[1] += r;
+    }
+   if (unlikely(ctrl & CTRL_CDREVERB))
+    {
+     RVB[0] += l;
+     RVB[1] += r;
+    }
+   SSumLR += 2;
+   RVB += 2;
+
+   mem[cursor] = HTOLE16(v);
+   mem[cursor + 0x400/2] = HTOLE16(v >> 16);
+   cursor = (cursor + 1) & 0x1ff;
+   ns_to--;
+  }
+ *ring_play = play;
+ spu.XALastVal = v;
+}
+
+INLINE void MixCD(int *SSumLR, int *RVB, int ns_to, int decode_pos)
+{
+ int cursor = decode_pos;
+ int ns;
 
  // note: spu volume doesn't affect cd capture
  if ((spu.cdv.ll | spu.cdv.lr | spu.cdv.rl | spu.cdv.rr) == 0)
@@ -95,63 +167,15 @@ INLINE void MixCD(int *SSumLR, int *RVB, int ns_to, int decode_pos)
   if(spu.XAPlay == spu.XAFeed)
    spu.XARepeat--;
 
-  for(ns = 0; ns < ns_to*2; ns += 2)
-   {
-    if(spu.XAPlay != spu.XAFeed) v=*spu.XAPlay++;
-    if(spu.XAPlay == spu.XAEnd) spu.XAPlay=spu.XAStart;
-
-    l1 = (short)v, r1 = (short)(v >> 16);
-    l = (l1 * vll + r1 * vrl) >> 15;
-    r = (r1 * vrr + l1 * vlr) >> 15;
-    ssat32_to_16(l);
-    ssat32_to_16(r);
-    if (spu.spuCtrl & CTRL_CD)
-    {
-     SSumLR[ns+0] += l;
-     SSumLR[ns+1] += r;
-    }
-    if (unlikely(spu.spuCtrl & CTRL_CDREVERB))
-    {
-     RVB[ns+0] += l;
-     RVB[ns+1] += r;
-    }
-
-    spu.spuMem[cursor] = HTOLE16(v);
-    spu.spuMem[cursor + 0x400/2] = HTOLE16(v >> 16);
-    cursor = (cursor + 1) & 0x1ff;
-   }
-  spu.XALastVal = v;
+  mix_cd_ring(SSumLR, RVB, ns_to, cursor,
+    &spu.XAPlay, spu.XAFeed, spu.XAStart, spu.XAEnd);
  }
  // occasionally CDDAFeed underflows by a few samples due to poor timing,
  // hence this 'ns_to < 8'
  else if(spu.CDDAPlay != spu.CDDAFeed || ns_to < 8)
  {
-  for(ns = 0; ns < ns_to*2; ns += 2)
-   {
-    if(spu.CDDAPlay != spu.CDDAFeed) v=*spu.CDDAPlay++;
-    if(spu.CDDAPlay == spu.CDDAEnd) spu.CDDAPlay=spu.CDDAStart;
-
-    l1 = (short)v, r1 = (short)(v >> 16);
-    l = (l1 * vll + r1 * vrl) >> 15;
-    r = (r1 * vrr + l1 * vlr) >> 15;
-    ssat32_to_16(l);
-    ssat32_to_16(r);
-    if (spu.spuCtrl & CTRL_CD)
-    {
-     SSumLR[ns+0] += l;
-     SSumLR[ns+1] += r;
-    }
-    if (unlikely(spu.spuCtrl & CTRL_CDREVERB))
-    {
-     RVB[ns+0] += l;
-     RVB[ns+1] += r;
-    }
-
-    spu.spuMem[cursor] = HTOLE16(v);
-    spu.spuMem[cursor + 0x400/2] = HTOLE16(v >> 16);
-    cursor = (cursor + 1) & 0x1ff;
-   }
-  spu.XALastVal = v;
+  mix_cd_ring(SSumLR, RVB, ns_to, cursor,
+    &spu.CDDAPlay, spu.CDDAFeed, spu.CDDAStart, spu.CDDAEnd);
  }
  else if (spu.cdClearSamples > 0)
  {
@@ -187,6 +211,38 @@ static unsigned long timeGetTime_spu()
 ////////////////////////////////////////////////////////////////////////
 // FEED XA 
 ////////////////////////////////////////////////////////////////////////
+
+// Without interpolation, sinc is 16.16.
+static void feed_xa_nearest(const xa_decode_t *xap, int count, int sinc)
+{
+ const uint32_t *stereo = (const uint32_t *)xap->pcm;
+ const uint16_t *mono = (const uint16_t *)xap->pcm;
+ unsigned int *start = spu.XAStart, *end = spu.XAEnd;
+ unsigned int *feed = spu.XAFeed, *play = spu.XAPlay;
+ uint32_t pos = 0;
+
+ while (count > 0)
+  {
+   int run = (feed < play ? play : end) - feed;
+   if (run > count) run = count;
+   count -= run;
+
+   if (xap->stereo)
+    for (; run > 0; run--, pos += sinc)
+     *feed++ = stereo[pos >> 16];
+   else
+    for (; run > 0; run--, pos += sinc)
+     *feed++ = mono[pos >> 16] * 0x10001u;
+
+   if (feed == end) feed = start;
+   if (feed == play)
+    {
+     if (play != start) feed = play - 1;
+     break;
+    }
+  }
+ spu.XAFeed = feed;
+}
 
 void FeedXA(const xa_decode_t *xap)
 {
@@ -251,6 +307,12 @@ void FeedXA(const xa_decode_t *xap)
 
  spos=0x10000L;
  sinc = (xap->nsamples << 16) / iSize;                 // calc freq by num / size
+
+ if (spu_config.iUseInterpolation != 2)
+  {
+   feed_xa_nearest(xap, iSize, sinc);
+   return;
+  }
 
  if(xap->stereo)
 {

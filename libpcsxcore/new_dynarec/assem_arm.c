@@ -1877,7 +1877,19 @@ static void do_write_slow(struct compile_state *st, int i, const struct regstat 
       case STOREW_STUB: emit_str_dualindexed(temp2, rs, rt); break;
       default:          assert(0);
     }
-    do_store_smc_check(st, i, i_regs, reglist, rs);
+    if (regs_saved) {
+      // temp and temp2 may hold INVCP, and the check saves registers to the same place
+      restore_regs(reglist);
+      do_store_smc_check(st, i, i_regs, reglist, rs);
+      if (retaddr)
+        emit_jmp(retaddr);
+      else {
+        end_jump = out;
+        emit_jmp(DJT_2);
+      }
+    }
+    else
+      do_store_smc_check(st, i, i_regs, reglist, rs);
   }
   else {
     jmp2_cond = 1;
@@ -1889,11 +1901,10 @@ static void do_write_slow(struct compile_state *st, int i, const struct regstat 
     }
   }
   if (regs_saved) {
-    restore_jump = out;
-    if (jmp2_cond)
+    if (jmp2_cond) {
+      restore_jump = out;
       emit_jcc(DJT_2); // jump to reg restore
-    else
-      emit_jmp(DJT_2);
+    }
   }
   else if (!retaddr) {
     end_jump = out;

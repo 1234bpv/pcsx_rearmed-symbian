@@ -193,7 +193,7 @@
 
 @ in: r0=dst, r2=pal, r12=0x1fe
 @ loads/stores \rs,r6-r8
-.macro do_4x_8bpp rs
+.macro do_4x_8bpp rs obase
     and      r6, r12, \rs, lsl #1
     and      r7, r12, \rs, lsr #7
     and      r8, r12, \rs, lsr #15
@@ -203,13 +203,13 @@
     ldrh     r8, [r2, r8]
     ldrh     \rs,[r2, \rs]
     tst      r6, r6
-    strhne   r6, [r0, #0]
+    strhne   r6, [r0, #\obase+0]
     tst      r7, r7
-    strhne   r7, [r0, #2]
+    strhne   r7, [r0, #\obase+2]
     tst      r8, r8
-    strhne   r8, [r0, #4]
+    strhne   r8, [r0, #\obase+4]
     tst      \rs,\rs
-    strhne   \rs,[r0, #6]
+    strhne   \rs,[r0, #\obase+6]
 .endm
 
 
@@ -451,13 +451,24 @@ FUNCTION(sprite_driver_4bpp_asm):
 FUNCTION(sprite_driver_8bpp_asm):
     .cfi_startproc
     sprite_driver_part1 1
+    subs    r3, r3, #4
+    bmi     1f
 0:
+    ldmia   r1!, {r4,lr}
+    pld_    r1, #24
+    do_4x_8bpp r4, 0
+    do_4x_8bpp lr, 8
+    subs    r3, r3, #8
+    add     r0, r0, #16
+    bpl     0b
+1:
+    adds    r3, r3, #4
+    bmi     2f
     ldr     r4, [r1], #4
-    pld_    r1, #28
-    do_4x_8bpp r4
+    do_4x_8bpp r4, 0
     subs    r3, r3, #4
     add     r0, r0, #8
-    bpl     0b
+2:
     sprite_driver_part2 1
 0:
     and     r7, r12, r4

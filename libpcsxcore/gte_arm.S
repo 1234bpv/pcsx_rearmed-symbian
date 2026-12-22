@@ -120,8 +120,130 @@
 
 #ifdef HAVE_ARMV5
 
+#ifdef HAVE_ARMV6
+@ The projection without the exceptions. Every step that could need a flag or more than 32 bits
+@ sets Q or is compared, and then the whole operation is repeated by the code after 9:.
+@ Up to there only the results are written that are not an input of that code.
+
+@ out: r4: R12|R11, r12: R21|R22, r7: R32|R31, r5: R33|R13, r6: R23|.., r9-r11: TR, r2,r3: V0
+.macro rtp_matrix
+    add      r12,r0, #4*32
+    ldmia    r12,{r4-r11}
+    msr      CPSR_f, #0           @ clears Q
+    ldrd     r2, r3, [r0]         @ gteV0|XYZ
+    pkhtb    r12,r5, r6
+    pkhbt    r5, r5, r8, lsl #16
+    ssat     r1, #31,r9
+    ssat     r1, #31,r10
+    ssat     r1, #31,r11
+.endm
+
+@ out: r1, r8, lr: mac1, mac2, mac3; one instruction in the middle is the caller's
+.macro rtp_rotate next
+    smuad    r1, r4, r2           @ MX11 * vx + MX12 * vy
+    smuadx   r8, r12,r2           @ MX22 * vy + MX21 * vx
+    smuad    lr, r7, r2           @ MX31 * vx + MX32 * vy
+    smlabb   r1, r5, r3, r1       @ MX13 * vz
+    smlatb   r8, r6, r3, r8       @ MX23 * vz
+    smlatb   lr, r5, r3, lr       @ MX33 * vz
+    \next
+    add      r1, r9, r1, asr #12
+    add      r8, r10,r8, asr #12
+    add      lr, r11,lr, asr #12
+.endm
+
+@ The quotient is DIVIDE() with the factors shifted so that the products end at bit 32:
+@ d = sz << (clz - 2), n = h << (clz - 8), u = (tab[] + 0x101) << 21
+@ d = ((0x2000080 - d * u) >> 8) << 11, u = ((u * d + 0x80) >> 8) << 8, q = (u * n + 0x8000) >> 16
+
+@ in: r4: gteMAC0; out: gteIR0 and the flags are stored
+.macro rtp_ir0
+    mov      r1, r4, asr #12
+    str      r4, [r0, #4*24]      @ gteMAC0
+    cmp      r1, #0x1000
+ F( movls    r2, #0          )
+    bichi    r1, r1, r1, asr #31
+ F( movhi    r2, #(1<<12)    )    @ limH
+    movgt    r1, #0x1000
+    strh     r1, [r0, #4*8]       @ gteIR0
+ F( str      r2, [r0, #4*(32+31)] ) @ gteFLAG
+.endm
+#endif
+
 FUNCTION(gteRTPS_sf1lm0_arm):     @ r0=CP2 (d,c),
     push     {r4-r11,lr}
+#ifdef HAVE_ARMV6
+    rtp_matrix
+    rtp_rotate "ldrh r3, [r0, #4*(32+26)]" @ gteH
+    add      r12,r0, #4*9
+    stmia    r12,{r1,r8,lr}       @ gteIR|123
+    add      r12,r0, #4*25
+    ssat     r2, #16,r1
+    stmia    r12,{r1,r8,lr}       @ gteMAC|123
+    ssat     r2, #16,r8
+    usat     r2, #15,lr
+    cmp      r3, lr, lsl #1
+    bge      9f
+    clz      r4, lr
+    pkhbt    r1, r1, r8, lsl #16  @ ir2 | ir1
+    sub      r5, r4, #2
+    sub      r4, r4, #8
+    mov      r5, lr, lsl r5       @ d
+    ldr      r12,[r0, #LO_cop2_to_gte_divider_tab_ptr]
+    mov      r4, r3, lsl r4       @ n
+    add      r6, r5, #1<<20
+    sub      r12,r12,#0x100
+    ldrb     r6, [r12, r6, lsr #21]
+    mov      r11,#0x20000000
+    orr      r11,r11,#0x200000
+    mov      r12,#0x10000000
+    orr      r12,r12,#0x400
+    add      r6, r11,r6, lsl #21  @ u
+    ldrd     r8, r9, [r0, #4*(32+24)] @ gteOF|XY
+    smmls    r5, r5, r6, r12
+    mov      r11,#0x800
+    sub      r11,r11,#1
+    orr      r10,r8, r9
+    bic      r5, r5, r11
+    mov      r12,#0x80
+    smmla    r6, r6, r5, r12
+    movs     r10,r10,lsl #16
+    bne      9f                   @ the offset has a fraction
+    mov      r8, r8, asr #16
+    mov      r9, r9, asr #16
+    bic      r6, r6, #0xff
+    ldrsh    r10,[r0, #4*(32+27)] @ gteDQA
+    smmulr   r6, r6, r4
+    ldr      r11,[r0, #4*(32+28)] @ gteDQB
+    ldr      r3, [r0, #4*14]      @ gteSXY2
+    ldr      r2, [r0, #4*13]      @ gteSXY1
+    usat     r6, #17,r6           @ quotient
+    ldr      r7, [r0, #4*17]      @ gteSZ1
+    smlawt   r9, r6, r1, r9
+WS_(sub      r12,r6, r6, lsr #2 )
+WS_(smlawb   r8, r12,r1, r8     )
+NWS(smlawb   r8, r6, r1, r8     )
+    smull    r4, r5, r10,r6
+    ssat     r9, #11,r9
+    ssat     r8, #11,r8
+    adds     r4, r4, r11
+    adc      r5, r5, r11,asr #31
+    mrs      r1, CPSR
+    pkhbt    r9, r8, r9, lsl #16
+    eor      r5, r5, r4, asr #31
+    and      r1, r1, #1<<27
+    orrs     r1, r1, r5
+    bne      9f
+    add      r12,r0, #4*18
+    ldmia    r12,{r8,r10}         @ gteSZ|23
+    strd     r2, r3, [r0, #4*12]  @ gteSXY|01
+    str      r9, [r0, #4*14]      @ gteSXY2
+    sub      r12,r12,#4*2
+    stmia    r12,{r7,r8,r10,lr}   @ gteSZ|0123
+    rtp_ir0
+    pop      {r4-r11,pc}
+9:
+#endif
     ldr      r1, [r0, #4*(32+5)]  @ gteTR|XYZ
     ldrd_    r2, r3, r0, 4*(32+6)
     sub      r4, r1, #0x7f000000
@@ -297,6 +419,141 @@ call_gteRTPS_sf1lm0:
 
 FUNCTION(gteRTPT_sf1lm0_arm):     @ r0=CP2 (d,c),
     push     {r4-r11,lr}
+#ifdef HAVE_ARMV6
+    sub      sp, sp, #4*5
+    rtp_matrix
+    rtp_rotate "ldrd r2, r3, [r0, #4*2]"  @ gteV1|XYZ
+    ssat     r1, #16,r1
+    ssat     r8, #16,r8
+    usat     lr, #15,lr
+    pkhbt    r1, r1, r8, lsl #16
+    stmia    sp, {r1,lr}          @ ir2 | ir1, sz of v0
+    rtp_rotate "ldrd r2, r3, [r0, #4*4]"  @ gteV2|XYZ
+    ssat     r1, #16,r1
+    ssat     r8, #16,r8
+    usat     lr, #15,lr
+    pkhbt    r1, r1, r8, lsl #16
+    str      r1, [sp, #4*2]
+    str      lr, [sp, #4*3]
+    rtp_rotate "add r12,r0, #4*9"
+    ldr      r2, [sp, #4*1]       @ sz v0
+    stmia    r12,{r1,r8,lr}       @ gteIR|123
+    add      r12,r0, #4*25
+    ssat     r3, #16,r1
+    stmia    r12,{r1,r8,lr}       @ gteMAC|123
+    ssat     r3, #16,r8
+    ldrh     r12,[r0, #4*(32+26)] @ gteH
+    ldr      r3, [sp, #4*3]       @ sz v1
+    usat     lr, #15,lr           @ sz v2
+    pkhbt    r1, r1, r8, lsl #16  @ ir2 | ir1 of v2
+    cmp      r12,r2, lsl #1
+    cmplt    r12,r3, lsl #1
+    cmplt    r12,lr, lsl #1
+    str      lr, [sp, #4*4]
+    bge      9f
+    clz      r4, r2
+    clz      r5, r3
+    clz      r6, lr
+    sub      r7, r4, #2
+    sub      r9, r5, #2
+    sub      r10,r6, #2
+    mov      r7, r2, lsl r7       @ d
+    mov      r9, r3, lsl r9
+    mov      r10,lr, lsl r10
+    sub      r4, r4, #8
+    sub      r5, r5, #8
+    sub      r6, r6, #8
+    ldr      r11,[r0, #LO_cop2_to_gte_divider_tab_ptr]
+    mov      r4, r12,lsl r4       @ n
+    mov      r5, r12,lsl r5
+    mov      r6, r12,lsl r6
+    sub      r11,r11,#0x100
+    add      r2, r7, #1<<20
+    add      r3, r9, #1<<20
+    add      lr, r10,#1<<20
+    ldrb     r2, [r11, r2, lsr #21]
+    ldrb     r3, [r11, r3, lsr #21]
+    ldrb     lr, [r11, lr, lsr #21]
+    mov      r11,#0x20000000
+    orr      r11,r11,#0x200000
+    mov      r12,#0x10000000
+    add      r2, r11,r2, lsl #21  @ u
+    add      r3, r11,r3, lsl #21
+    add      lr, r11,lr, lsl #21
+    orr      r12,r12,#0x400
+    smmls    r7, r7, r2, r12
+    smmls    r9, r9, r3, r12
+    smmls    r10,r10,lr, r12
+    mov      r11,#0x800
+    sub      r11,r11,#1
+    mov      r12,#0x80
+    bic      r7, r7, r11
+    bic      r9, r9, r11
+    bic      r10,r10,r11
+    smmla    r2, r2, r7, r12
+    smmla    r3, r3, r9, r12
+    smmla    lr, lr, r10,r12
+    ldr      r11,[sp, #4*2]       @ ir2 | ir1 of v1
+    bic      r2, r2, #0xff
+    bic      r3, r3, #0xff
+    bic      lr, lr, #0xff
+    smmulr   r2, r2, r4
+    smmulr   r3, r3, r5
+    smmulr   lr, lr, r6
+    ldrd     r6, r7, [r0, #4*(32+24)] @ gteOF|XY
+    ldr      r4, [sp]             @ ir2 | ir1 of v0
+    usat     r2, #17,r2           @ quotient
+    usat     r3, #17,r3
+    orr      r12,r6, r7
+    mov      r5, r11
+    usat     lr, #17,lr
+    movs     r12,r12,lsl #16
+    bne      9f                   @ the offset has a fraction
+    mov      r6, r6, asr #16
+    mov      r7, r7, asr #16
+    smlawt   r12,r2, r4, r7
+WS_(sub      r2, r2, r2, lsr #2 )
+    smlawb   r9, r2, r4, r6
+    smlawt   r4, r3, r5, r7
+WS_(sub      r3, r3, r3, lsr #2 )
+    smlawb   r10,r3, r5, r6
+    smlawt   r5, lr, r1, r7
+WS_(sub      r2, lr, lr, lsr #2 )
+WS_(smlawb   r11,r2, r1, r6     )
+NWS(smlawb   r11,lr, r1, r6     )
+    ldrsh    r1, [r0, #4*(32+27)] @ gteDQA
+    ssat     r12,#11,r12
+    ssat     r9, #11,r9
+    ssat     r4, #11,r4
+    ssat     r10,#11,r10
+    ssat     r5, #11,r5
+    ssat     r11,#11,r11
+    ldr      r3, [r0, #4*(32+28)] @ gteDQB
+    pkhbt    r9, r9, r12,lsl #16
+    pkhbt    r10,r10,r4, lsl #16
+    pkhbt    r11,r11,r5, lsl #16
+    smull    r4, r5, r1, lr
+    mrs      r2, CPSR
+    ldr      r1, [r0, #4*19]      @ gteSZ3
+    add      r12,r0, #4*12
+    adds     r4, r4, r3
+    adc      r5, r5, r3, asr #31
+    and      r2, r2, #1<<27
+    eor      r5, r5, r4, asr #31
+    orrs     r2, r2, r5
+    bne      9f
+    ldr      r2, [sp, #4*1]
+    ldr      r3, [sp, #4*3]
+    ldr      r5, [sp, #4*4]
+    stmia    r12,{r9-r11}         @ gteSXY|012
+    add      r12,r12,#4*4
+    stmia    r12,{r1-r3,r5}       @ gteSZ|0123
+    rtp_ir0
+    add      sp, sp, #4*5
+    pop      {r4-r11,pc}
+9:
+    add      sp, sp, #4*5
+#endif
     ldr      r1, [r0, #4*(32+5)]  @ gteTR|XYZ
     ldrd_    r2, r3, r0, 4*(32+6)
     sub      r4, r1, #0x7f000000

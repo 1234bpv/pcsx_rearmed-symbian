@@ -1,6 +1,7 @@
 #define HOST_IMM8 1
 #define HAVE_CMOV_IMM 1
 #define HAVE_CONDITIONAL_CALL 1
+#define HAVE_SCRATCH_OFFSET 1
 
 /* ARM calling convention:
    r0-r3, r12: caller-save

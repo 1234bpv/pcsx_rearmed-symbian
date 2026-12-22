@@ -100,6 +100,7 @@ extern int reg_cop2d[], reg_cop2c[];
 
 extern void *hash_table_ptr;
 extern uintptr_t ram_offset;
+extern uintptr_t scratch_offset; // host address of the scratchpad - 0x1f800000
 extern uintptr_t mini_ht[32][2];
 
 #ifdef __i386__
@@ -231,6 +232,9 @@ struct code_stub
   u_int d;
   u_int e;
 };
+
+// In the register list of a store stub: the code at retaddr is past the check.
+#define STUB_SMC_CHECK 0x80000000u
 
 struct link_entry
 {
@@ -416,6 +420,8 @@ unsigned int g_s2_links;                                            // ndrc_patc
 // Set ndrc_s2_d1 before the first block is compiled: the counting call is emitted
 // into every slow stub, which is too costly to leave on for the time profile.
 int ndrc_s2_d1;
+// 0: scratchpad accesses take the slow stubs, as before the direct path.
+int ndrc_scratch = 1;
 unsigned int g_s2_slow[2][6];
 
 void ndrc_s2_slow_count(u_int addr, u_int is_write)
@@ -1737,6 +1743,7 @@ static const char *fpofs_name(u_int ofs)
   ofscase(invc_ptr);
   ofscase(ram_offset);
   ofscase(hash_table_ptr);
+  ofscase(scratch_offset);
   #undef ofscase
   }
   buf[0] = 0;
@@ -3287,6 +3294,31 @@ static int get_ptr_mem_type(struct compile_state *st, u_int a)
   return MTYPE_8000;
 }
 
+// The memory type that emit_fastpath_cmp_jump() will expect
+static int get_access_mem_type(struct compile_state *st, int i)
+{
+  int mr = dops[i].rs1;
+  if (((smrv_strong | smrv_weak) >> mr) & 1)
+    return get_ptr_mem_type(st, ndrc_smrv_regs[mr]);
+  // use the mirror we are running on
+  return get_ptr_mem_type(st, st->start);
+}
+
+// The scratchpad can be accessed directly though it is not mapped at its own address.
+static int is_scratch_access(struct compile_state *st, int i)
+{
+#ifdef HAVE_SCRATCH_OFFSET
+  #ifdef PS1_STAGE2_PROFILE
+  if (!ndrc_scratch)
+    return 0;
+  #endif
+  return psxRegs.ptrs.psxH != (void *)0x1f800000
+    && get_access_mem_type(st, i) == MTYPE_1F80;
+#else
+  return 0;
+#endif
+}
+
 static int get_ro_reg(const struct regstat *i_regs, int host_tempreg_free)
 {
   int r = get_reg(i_regs->regmap, ROREG);
@@ -3304,19 +3336,9 @@ static void *emit_fastpath_cmp_jump(struct compile_state *st, int i,
   int *addr_reg_override, int ccadj_)
 {
   void *jaddr = NULL;
-  int type = 0;
-  int mr = dops[i].rs1;
+  int type = get_access_mem_type(st, i);
   assert(addr >= 0);
   *offset_reg = -1;
-  if(((smrv_strong|smrv_weak)>>mr)&1) {
-    type=get_ptr_mem_type(st, ndrc_smrv_regs[mr]);
-    //printf("set %08x @%08x r%d %d\n", ndrc_smrv_regs[mr], st->start+i*4, mr, type);
-  }
-  else {
-    // use the mirror we are running on
-    type=get_ptr_mem_type(st, st->start);
-    //printf("set nospec   @%08x r%d %d\n", st->start+i*4, mr, type);
-  }
 
   if (dops[i].may_except) {
     // alignment check
@@ -3356,6 +3378,17 @@ static void *emit_fastpath_cmp_jump(struct compile_state *st, int i,
       jaddr=out;
       emit_jc(0);
     }
+#ifdef HAVE_SCRATCH_OFFSET
+    else if (is_scratch_access(st, i)) {
+      host_tempreg_acquire();
+      emit_addimm(addr,-0x1f800000,HOST_TEMPREG);
+      emit_cmpimm(HOST_TEMPREG,0x1000);
+      jaddr=out;
+      emit_jc(0);
+      emit_readptr(&scratch_offset,HOST_TEMPREG);
+      *offset_reg = HOST_TEMPREG; // the caller releases it
+    }
+#endif
     else {
       // do the usual RAM check, jump will go to the right handler
       type=0;
@@ -3825,6 +3858,7 @@ static void store_assemble(struct compile_state *st, int i,
   u_int saddr_const = resolve_const_io(i, i_regs, &c, &saddr_likely);
   int ram80x_io = (signed int)saddr_const < (signed int)(0x80000000 + RAM_SIZE);
   int inline_slow_io = saddr_likely != 0;
+  int scratch = !c && is_scratch_access(st, i);
   int tl = get_reg(i_regs->regmap, dops[i].rs2);
   assert(tl>=0);
   assert(addr_hr >= 0);
@@ -3833,7 +3867,7 @@ static void store_assemble(struct compile_state *st, int i,
 #if defined(HOST_IMM8)
   // The invalid_code byte is read right after the store, and that megabyte
   // table is almost never in the 16 KB cache. Start its line before the store.
-  if (((!c && !inline_slow_io) || is_ram_addr(saddr_const))
+  if (((!c && !inline_slow_io && !scratch) || is_ram_addr(saddr_const))
       && store_smc_check_needed(st, i)) {
     int ir_pf = get_reg(i_regs->regmap, INVCP);
     if (ir_pf >= 0)
@@ -3873,11 +3907,12 @@ static void store_assemble(struct compile_state *st, int i,
   if (addr_hr_io == HOST_TEMPREG || offset_reg == HOST_TEMPREG)
     host_tempreg_release();
   if (jaddr)
-    add_stub_r(type, jaddr, out, i, addr_hr, i_regs, ccadj_, reglist);
+    add_stub_r(type, jaddr, out, i, addr_hr, i_regs, ccadj_,
+      reglist | (scratch ? STUB_SMC_CHECK : 0));
   else if (inline_slow_io)
     do_write_slow(st, i, i_regs, type, NULL, addr_hr, ccadj_, reglist, 1);
 
-  if ((!c && !inline_slow_io) || is_ram_addr(saddr_const))
+  if ((!c && !inline_slow_io && !scratch) || is_ram_addr(saddr_const))
     do_store_smc_check(st, i, i_regs, reglist, addr_hr);
   if (c && !ram80x_io)
     inline_writestub(type, i, saddr_const, i_regs->regmap, dops[i].rs2, ccadj_, reglist);
@@ -4463,6 +4498,10 @@ static void c2ls_assemble(struct compile_state *st, int i,
   }
   if (fastio_reg_override == HOST_TEMPREG || offset_reg == HOST_TEMPREG)
     host_tempreg_release();
+  if (dops[i].opcode == 0x3a && !c && is_scratch_access(st, i)) {
+    add_stub_r(type,jaddr2,out,i,ar,i_regs,ccadj_,reglist|STUB_SMC_CHECK);
+    return;
+  }
   if(jaddr2)
     add_stub_r(type,jaddr2,out,i,ar,i_regs,ccadj_,reglist);
   if (dops[i].opcode == 0x3a && (!c || is_ram_addr(addr_const))) // SWC2
@@ -4550,7 +4589,8 @@ static void do_writestub(struct compile_state *st, int n)
   literal_pool(256);
   assem_debug("do_writestub %x\n", st->start + i*4);
   set_jump_target(stubs[n].addr, out);
-  do_write_slow(st, i, i_regs, stubs[n].type, stubs[n].retaddr, rs, adj, reglist, 0);
+  do_write_slow(st, i, i_regs, stubs[n].type, stubs[n].retaddr, rs, adj,
+    reglist & ~STUB_SMC_CHECK, (reglist & STUB_SMC_CHECK) != 0);
 }
 
 static void do_unalignedwritestub(struct compile_state *st, int n)
@@ -6929,6 +6969,9 @@ void new_dynarec_init(void)
   arch_init();
   new_dynarec_test();
   ram_offset = (uintptr_t)psxRegs.ptrs.psxM - 0x80000000;
+#ifdef HAVE_SCRATCH_OFFSET
+  scratch_offset = (uintptr_t)psxRegs.ptrs.psxH - 0x1f800000;
+#endif
   if (ram_offset != 0)
     SysPrintf("RAM is not directly mapped\n");
   SysPrintf("Mapped (RAM/scrp/ROM/LUTs/TC):\n");

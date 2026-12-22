@@ -186,6 +186,92 @@ FUNCTION(mix_cd): @ (int *SSumLR, const int *src, short *cd_copy, int count, int
     ldmfd       sp!, {r4-r11,pc}
 
 
+@ Decode the 28 samples of an ADPCM block, the last two of the block before are in place.
+@ filter: the coefficients << 10, so that SMLAW multiplies, drops the 6 fraction bits and adds.
+FUNCTION(decode_adpcm): @ (short *dest, const unsigned char *src, const int *filter, int shift)
+    stmfd       sp!, {r4-r11,lr}
+    ldmia       r2, {r4,r5}
+    ldrsh       r2, [r0, #27*2]        @ s_1
+    ldrsh       r12,[r0, #26*2]        @ s_2
+    mov         r6, #0xf0000000
+    mov         lr, #7
+0:
+    ldrh        r11,[r1], #2
+    subs        lr, #1
+    and         r7, r6, r11,lsl #28
+    and         r8, r6, r11,lsl #24
+    mov         r7, r7, asr r3
+    mov         r8, r8, asr r3
+    smlawb      r7, r5, r12,r7
+    smlawb      r8, r5, r2, r8
+    and         r9, r6, r11,lsl #20
+    smlawb      r7, r4, r2, r7
+    and         r10,r6, r11,lsl #16
+    mov         r9, r9, asr r3
+    mov         r10,r10,asr r3
+    ssat        r7, #16,r7
+    smlawb      r8, r4, r7, r8
+    smlawb      r9, r5, r7, r9
+    ssat        r8, #16,r8
+    smlawb      r10,r5, r8, r10
+    smlawb      r9, r4, r8, r9
+    pkhbt       r7, r7, r8, lsl #16
+    ssat        r12,#16,r9
+    smlawb      r10,r4, r12,r10
+    ssat        r2, #16,r10
+    pkhbt       r11,r12,r2, lsl #16
+    stmia       r0!, {r7,r11}
+    bne         0b
+    ldmfd       sp!, {r4-r11,pc}
+
+
+@ Apply the main volume (15 bits and a sign, 14 of them fraction), take the mix away.
+FUNCTION(finish_samples): @ (short *dst, int *SSumLR, int count, int lv, int rv)
+    ldr         r12,[sp]
+    stmfd       sp!, {r4-r10,lr}
+    pkhbt       r3, r3, r12,lsl #16
+    mov         r4, #0
+    mov         r5, #0
+    mov         r10,#0
+    mov         r12,#0
+    subs        r2, #2
+    blt         1f
+0:
+    ldmia       r1, {r6-r9}
+    subs        r2, #2
+    lsl         r6, #2
+    lsl         r7, #2
+    lsl         r8, #2
+    lsl         r9, #2
+    smulwb      r6, r6, r3
+    smulwt      r7, r7, r3
+    smulwb      r8, r8, r3
+    smulwt      r9, r9, r3
+    stmia       r1!, {r4,r5,r10,r12}
+    ssat        r6, #16,r6
+    ssat        r7, #16,r7
+    ssat        r8, #16,r8
+    ssat        r9, #16,r9
+    pkhbt       r6, r6, r7, lsl #16
+    pkhbt       r8, r8, r9, lsl #16
+    stmia       r0!, {r6,r8}
+    bge         0b
+1:
+    tst         r2, #1
+    ldmeqfd     sp!, {r4-r10,pc}
+    ldmia       r1, {r6,r7}
+    stmia       r1, {r4,r5}
+    lsl         r6, #2
+    lsl         r7, #2
+    smulwb      r6, r6, r3
+    smulwt      r7, r7, r3
+    ssat        r6, #16,r6
+    ssat        r7, #16,r7
+    pkhbt       r6, r6, r7, lsl #16
+    str         r6, [r0]
+    ldmfd       sp!, {r4-r10,pc}
+
+
 @ samples[i] = samples[i] * vol >> 15; the samples fit in 17 bits
 FUNCTION(scale_samples): @ (int *samples, int count, int vol)
     subs        r1, #4

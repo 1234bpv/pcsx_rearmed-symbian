@@ -186,7 +186,7 @@ typedef union {
   short old[4];        // old samples for interpolation
   short decode[28];
  };
-} sample_buf;
+} __attribute__((aligned(4))) sample_buf;
 
 typedef struct {
  int sample[2][4*2];

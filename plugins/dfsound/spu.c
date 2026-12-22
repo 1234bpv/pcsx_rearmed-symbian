@@ -286,15 +286,25 @@ INLINE int interp_gauss_get(const short * __restrict__ sb, int sbpos, int spos)
 
 // ADPCM-KERNEL-BEGIN
 #ifdef HAVE_ARMV6
- // Operands are sign-extended 16-bit values here, so the 16x16 multiply is exact.
- #define adpcm_mul(a, b) ({ int r_; asm("smulbb %0,%1,%2" : "=r" (r_) : "r" (a), "r" (b)); r_; })
+void decode_adpcm(short *dest, const unsigned char *src, const int *filter, int shift);
+
+static void decode_block_data(short *dest, const unsigned char *src,
+  int predict_nr, int shift_factor)
+{
+ static const int f[16][2] = {
+    {        0,         0  },
+    {   60<<10,         0  },
+    {  115<<10,   -52*1024 },
+    {   98<<10,   -55*1024 },
+    {  122<<10,   -60*1024 }
+ };
+ decode_adpcm(dest, src, f[predict_nr], 16 + shift_factor);
+}
 #else
- #define adpcm_mul(a, b) ((a) * (b))
-#endif
 
 // One sample: the s_2 term does not depend on the previous result, so it stays
 // off the critical path. nib holds the nibble in bits 28-31.
-#define adpcm_step(out, p2, p1, nib) do {   out  = ((int)(nib) >> sh) + (adpcm_mul(p2, f1) >> 6);   out += adpcm_mul(p1, f0) >> 6;   ssat32_to_16(out);  } while (0)
+#define adpcm_step(out, p2, p1, nib) do {   out  = ((int)(nib) >> sh) + ((p2) * f1 >> 6);   out += (p1) * f0 >> 6;   ssat32_to_16(out);  } while (0)
 
 static void decode_block_data(short *dest, const unsigned char *src,
   int predict_nr, int shift_factor)
@@ -329,6 +339,7 @@ static void decode_block_data(short *dest, const unsigned char *src,
   dest[0] = t0; dest[1] = t1; dest[2] = t2; dest[3] = t3;
  }
 }
+#endif
 // ADPCM-KERNEL-END
 
 static int decode_block(void *unused, int ch, sample_buf *sb)
@@ -1331,13 +1342,18 @@ void do_samples(unsigned int cycles_to, int force_no_thread)
 #endif
 }
 
+#ifdef HAVE_ARMV6
+void finish_samples(short *dst, int *SSumLR, int count, int lv, int rv);
+#endif
+
 static void do_samples_finish(int *SSumLR, int ns_to,
  int silentch, int decode_pos)
 {
   int vol_l = ((int)regAreaGet(H_SPUcmvolL) << 16) >> 17;
   int vol_r = ((int)regAreaGet(H_SPUcmvolR) << 16) >> 17;
-  int ns;
-  int d;
+#ifndef HAVE_ARMV6
+  int ns, d;
+#endif
 
   // must clear silent channel decode buffers
   if(unlikely(silentch & spu.decode_dirty_ch & (1<<1)))
@@ -1362,6 +1378,12 @@ static void do_samples_finish(int *SSumLR, int ns_to,
     spu.pS += ns_to * 2;
    }
   else
+#ifdef HAVE_ARMV6
+   {
+    finish_samples(spu.pS, SSumLR, ns_to, vol_l, vol_r);
+    spu.pS += ns_to * 2;
+   }
+#else
   for (ns = 0; ns < ns_to * 2; )
    {
     d = SSumLR[ns]; SSumLR[ns] = 0;
@@ -1376,6 +1398,7 @@ static void do_samples_finish(int *SSumLR, int ns_to,
     *spu.pS++ = d;
     ns++;
    }
+#endif
 }
 
 void schedule_next_irq(void)

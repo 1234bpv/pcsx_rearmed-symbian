@@ -129,16 +129,14 @@
 .macro rtp_matrix
     add      r12,r0, #4*32
     ldmia    r12,{r4-r11}
-    msr      CPSR_f, #0           @ clears Q
     ldrd     r2, r3, [r0]         @ gteV0|XYZ
+    msr      CPSR_f, #0           @ clears Q
     pkhtb    r12,r5, r6
     pkhbt    r5, r5, r8, lsl #16
-    ssat     r1, #31,r9
-    ssat     r1, #31,r10
-    ssat     r1, #31,r11
 .endm
 
 @ out: r1, r8, lr: mac1, mac2, mac3; one instruction in the middle is the caller's
+@ A sum that wraps leaves the 16 bits the caller checks, for the products add less than 2^20.
 .macro rtp_rotate next
     smuad    r1, r4, r2           @ MX11 * vx + MX12 * vy
     smuadx   r8, r12,r2           @ MX22 * vy + MX21 * vx

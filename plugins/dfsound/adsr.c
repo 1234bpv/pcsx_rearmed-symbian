@@ -34,6 +34,32 @@ enum ADSRtype {
   adsr_expdec,
 };
 
+#ifdef HAVE_ARMV6
+void scale_samples(int *samples, int count, int vol);
+#else
+static void scale_samples(int *samples, int count, int vol)
+{
+  int i;
+  for (i = 0; i < count; i++)
+    samples[i] = samples[i] * vol >> 15;
+}
+#endif
+
+// The volume stays the same until the counter runs over.
+INLINE forceinline int adsr_run(int *samples, int count_max, int EnvelopeVol,
+    int *cycles, int cycles_step, int do_samples)
+{
+  int count = 1; // cycles_step is a power of 2
+  if (!(*cycles & ~0x7fff))
+    count = ((0x7fff - *cycles) >> __builtin_ctz(cycles_step)) + 1;
+  if (count > count_max)
+    count = count_max;
+  if (do_samples)
+    scale_samples(samples, count, EnvelopeVol);
+  *cycles += count * cycles_step;
+  return count;
+}
+
 INLINE forceinline int adsr_do_inner(int *samples, int ns, int ns_to,
     int *EnvelopeVol_, int env_step, int *cycles_, int cycles_step,
     int do_samples, enum ADSRtype type)
@@ -54,10 +80,9 @@ INLINE forceinline int adsr_do_inner(int *samples, int ns, int ns_to,
     {
       while (ns < ns_to)
       {
-        if (do_samples)
-          samples[ns] = samples[ns] * EnvelopeVol >> 15;
-        ns++;
-        if ((cycles += cycles_step) & 0x8000)
+        ns += adsr_run(samples + ns, ns_to - ns, EnvelopeVol,
+                &cycles, cycles_step, do_samples);
+        if (cycles & 0x8000)
         {
           cycles = 0;
           EnvelopeVol += env_step;
@@ -74,10 +99,9 @@ INLINE forceinline int adsr_do_inner(int *samples, int ns, int ns_to,
       cycles_step_exp = max(1, (cycles_step >> 2));
     while (ns < ns_to)
     {
-      if (do_samples)
-        samples[ns] = samples[ns] * EnvelopeVol >> 15;
-      ns++;
-      if ((cycles += cycles_step_exp) & 0x8000)
+      ns += adsr_run(samples + ns, ns_to - ns, EnvelopeVol,
+              &cycles, cycles_step_exp, do_samples);
+      if (cycles & 0x8000)
       {
         cycles = 0;
         cycles_step_exp = cycles_step;
@@ -93,10 +117,9 @@ INLINE forceinline int adsr_do_inner(int *samples, int ns, int ns_to,
   case adsr_expdec:
     while (ns < ns_to)
     {
-      if (do_samples)
-        samples[ns] = samples[ns] * EnvelopeVol >> 15;
-      ns++;
-      if ((cycles += cycles_step) & 0x8000)
+      ns += adsr_run(samples + ns, ns_to - ns, EnvelopeVol,
+              &cycles, cycles_step, do_samples);
+      if (cycles & 0x8000)
       {
         cycles = 0;
         EnvelopeVol += env_step * EnvelopeVol >> 15;
@@ -146,10 +169,9 @@ INLINE forceinline int adsr_do(int *samples, ADSRInfoEx *adsr, int ns_to,
 
     while (ns < ns_to)
     {
-      if (do_samples)
-        samples[ns] = samples[ns] * EnvelopeVol >> 15;
-      ns++;
-      if ((cycles += cycles_step) & 0x8000)
+      ns += adsr_run(samples + ns, ns_to - ns, EnvelopeVol,
+              &cycles, cycles_step, do_samples);
+      if (cycles & 0x8000)
       {
         cycles = 0;
         EnvelopeVol += env_step * EnvelopeVol >> 15;
@@ -234,10 +256,7 @@ INLINE forceinline int adsr_do(int *samples, ADSRInfoEx *adsr, int ns_to,
 
 frozen:
   if (EnvelopeVol < 0x7ff0 && do_samples)
-  {
-    for (; ns < ns_to; ns++)
-      samples[ns] = samples[ns] * EnvelopeVol >> 15;
-  }
+    scale_samples(samples + ns, ns_to - ns, EnvelopeVol);
   return ns_to;
 }
 

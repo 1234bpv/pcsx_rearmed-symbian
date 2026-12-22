@@ -186,6 +186,38 @@ FUNCTION(mix_cd): @ (int *SSumLR, const int *src, short *cd_copy, int count, int
     ldmfd       sp!, {r4-r11,pc}
 
 
+@ samples[i] = samples[i] * vol >> 15; the samples fit in 17 bits
+FUNCTION(scale_samples): @ (int *samples, int count, int vol)
+    subs        r1, #4
+    blt         1f
+    stmfd       sp!, {r4,r5}
+0:
+    ldmia       r0, {r3-r5,r12}
+    subs        r1, #4
+    lsl         r3, #1
+    lsl         r4, #1
+    lsl         r5, #1
+    lsl         r12,#1
+    smulwb      r3, r3, r2
+    smulwb      r4, r4, r2
+    smulwb      r5, r5, r2
+    smulwb      r12,r12,r2
+    stmia       r0!, {r3-r5,r12}
+    bge         0b
+    ldmfd       sp!, {r4,r5}
+1:
+    adds        r1, #4
+    bxle        lr
+2:
+    ldr         r3, [r0]
+    subs        r1, #1
+    lsl         r3, #1
+    smulwb      r3, r3, r2
+    str         r3, [r0], #4
+    bgt         2b
+    bx          lr
+
+
 @ Take samples at a fixed step while the position is inside the block of 28.
 @ in: r3 -> position, 16.16, updated; out: r0: the end of what was written
 FUNCTION(hold_samples): @ (int *dst, int *end, const short *block, int *pos, int sinc)

@@ -2238,6 +2238,160 @@ FUNCTION(poly_utx_rows_std_asm): @ (struct *rows)
     .cfi_endproc
 
 
+@ Untextured with blending, every pixel of it, one or two at a time. msb of p0 (behind) and p1 is 0.
+.macro utx_mask_m semit rd
+.if \semit == 2
+    mov     \rd, #0x8400
+    orr     \rd, \rd, #0x0020
+.else
+    mov     \rd, #0x0420
+    orr     \rd, \rd, #0x0001
+.endif
+.endm
+
+@ mode 3 adds a quarter of the colour
+.macro utx_colour_m semit rd
+.if \semit == 3
+    mov     \rd, \rd, lsr #2
+    bic     \rd, \rd, #0x6300
+    bic     \rd, \rd, #0x0018
+.endif
+.endm
+
+.macro utx_blend_m semit p0 p1 m t
+.if \semit == 0
+    semitrans0p \p0, \p1, \m, \t
+.elseif \semit == 2
+    usub16  \t,  \p0, \p1
+    eor     \p0, \p0, \p1
+    uadd16  \t,  \t,  \m
+    and     \p0, \p0, \m           @ low_bits
+    usub16  \p0, \t,  \p0
+    and     \p0, \p0, \m           @ no borrow
+    usub16  \t,  \t,  \p0           @ modulo
+    sub     \p0, \p0, \p0, lsr #5  @ clamp
+    and     \p0, \p0, \t
+.else
+    semitrans13p \p0, \p1, \m, \t
+.endif
+.endm
+
+.macro poly_utx_g_rows_asm_m name semit
+FUNCTION(\name): @ (struct *rows)
+    .cfi_startproc
+    mov     r2, r0
+    ldrd    r0, r1, [r2, #0x78]
+    stmfd   sp!, {r0-r2,r4-r11,lr}
+    .cfi_def_cfa_offset 4*12
+    .cfi_rel_offset lr, 4*11
+    mov     r12,r2
+1:
+    poly_g_row_begin_m 0
+    ldmia   sp, {r7, r8}       @ gr16_inc, b16_inc
+    utx_mask_m \semit, r3
+0:
+    uxth    r12,r9
+    mov     lr, r9, lsr #27    @ g
+    ldrh    r4, [r0, #2]
+    mov     r12,r12,lsr #11    @ r
+    uxth    r10,r2
+    orr     r12,r12,lr, lsl #5
+    mov     r10,r10,lsr #11    @ b
+    uadd16  r9, r9, r7
+    orr     r12,r12,r10,lsl #10
+    bic     r4, r4, #0x8000
+    utx_colour_m \semit, r12
+    uadd16  r2, r2, r8
+    utx_blend_m \semit, r4, r12, r3, lr
+    cmp     r2, #1<<16
+    strh    r4, [r0, #2]!
+    bhs     0b
+    poly_g_row_end_m
+    .cfi_endproc
+.endm
+
+poly_utx_g_rows_asm_m poly_utx_g_rows_st0_asm, 0
+poly_utx_g_rows_asm_m poly_utx_g_rows_st1_asm, 1
+poly_utx_g_rows_asm_m poly_utx_g_rows_st2_asm, 2
+poly_utx_g_rows_asm_m poly_utx_g_rows_st3_asm, 3
+
+.macro poly_utx_rows_asm_m name semit
+FUNCTION(\name): @ (struct *rows)
+    .cfi_startproc
+    stmfd   sp!, {r0,r4-r11,lr}
+    .cfi_def_cfa_offset 4*10
+    .cfi_rel_offset lr, 4*9
+    ldmib   r0, {r4, r5}       @ x3, x4
+    ldr     r6, [r0, #0x14]    @ dx3
+    ldr     r7, [r0, #0x18]    @ dx4
+    ldr     r2, [r0, #0x4c]
+    add     r12,r0, #0x34
+    ldmia   r12,{r8-r12}       @ dst, xmin, xmax, stride, rows
+    add     r8, r8, #2
+    utx_colour_m \semit, r2
+    utx_mask_m \semit, r3
+    orr     r2, r2, r2, lsl #16
+    orr     r3, r3, r3, lsl #16
+    str     r12,[sp, #-8]!
+    .cfi_adjust_cfa_offset 8
+1:
+    mov     r0, r4, asr #10    @ xa
+    mov     r1, r5, asr #10    @ xb
+    cmp     r0, r9
+    movlt   r0, r9
+    cmp     r1, r10
+    movgt   r1, r10
+    add     r4, r4, r6
+    add     r5, r5, r7
+    subs    r1, r1, r0
+    ble     9f
+    add     r0, r8, r0, lsl #1
+    tst     r0, #2
+    bne     5f
+2:
+    subs    r1, r1, #2
+    blo     4f
+3:
+    ldr     lr, [r0]
+    subs    r1, r1, #2
+    bic     lr, lr, #0x8000
+    bic     lr, lr, #0x80000000
+    utx_blend_m \semit, lr, r2, r3, r12
+    str     lr, [r0], #4
+    bhs     3b
+4:
+    tst     r1, #1
+    beq     9f
+    mov     r1, #1
+5:  @ one, the first or the last
+    ldrh    lr, [r0]
+    subs    r1, r1, #1
+    bic     lr, lr, #0x8000
+    utx_blend_m \semit, lr, r2, r3, r12
+    strh    lr, [r0], #2
+    bne     2b
+9:
+    ldr     r12,[sp]
+    add     r8, r8, r11
+    subs    r12,r12,#1
+    str     r12,[sp]
+    bne     1b
+    add     sp, sp, #8
+    .cfi_adjust_cfa_offset -8
+    ldr     r0, [sp], #4
+    sub     r8, r8, #2
+    stmib   r0, {r4, r5}
+    str     r8, [r0, #0x34]
+    ldmfd   sp!, {r4-r11,pc}
+    .cfi_endproc
+.endm
+
+poly_utx_rows_asm_m poly_utx_rows_st0_asm, 0
+poly_utx_rows_asm_m poly_utx_rows_st1_asm, 1
+poly_utx_rows_asm_m poly_utx_rows_st2_asm, 2
+poly_utx_rows_asm_m poly_utx_rows_st3_asm, 3
+
+
 @ The first half of a triangle's work for the row loops above: the same numbers as polyRowsTriangle() in
 @ gpu_raster_polygon.h, which also takes the triangles cut by the upper or the lower edge of the drawing
 @ area. Two coordinates or two vertices share a register, so most steps do the work of two.

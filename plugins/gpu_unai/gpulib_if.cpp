@@ -573,26 +573,38 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
   polyRowsArea();
   polyAgainDrop();
   const int glr = unai_glr;
+#if defined(POLY_ROWS_ASM) && !defined(UNAI_CF_TIME) && !defined(UNAI_DRAWSTATS)
+#define POLY_RUN
+  struct { le32_t *end; void *chain; int sum, last; u32 cmd; } run;  // see poly_run_asm()
+  run.chain = gpu.chain.rambase ? &gpu.chain : NULL;
+#endif
 
 next_packet:
   for (; list < list_end; list += 1 + len)
   {
+#ifdef POLY_RUN
+    if ((le32_to_u32(*list) >> 29) == 1 && !glr) {
+      run.end = list_end;
+      run.sum = cpu_cycles_sum + cpu_cycles;
+      run.last = cpu_cycles;
+      list = (le32_t *)poly_run_asm(&run, list);
+      cpu_cycles = run.last;
+      cpu_cycles_sum = run.sum - cpu_cycles;
+      list_end = run.end;
+      if (run.chain)
+        list_start = (le32_t *)gpu.chain.list + 1;
+      if (list == list_end) {
+        cmd = run.cmd;
+        break;
+      }
+    }
+#endif
     cmd = le32_to_u32(*list) >> 24;
     len = cmd_lengths[cmd];
     if (list + 1 + len > list_end) {
       cmd = -1;
       break;
     }
-
-#if defined(POLY_ROWS_ASM) && !defined(UNAI_CF_TIME) && !defined(UNAI_DRAWSTATS)
-    if ((cmd >> 5) == 1 && !glr) {
-      const u32 cycles = poly_again_asm(list, cmd);
-      if (cycles) {
-        gput_sum(cpu_cycles_sum, cpu_cycles, cycles);
-        continue;
-      }
-    }
-#endif
 
     #define PRIM cmd
     PtrUnion packet;

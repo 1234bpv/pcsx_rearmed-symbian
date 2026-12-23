@@ -2469,11 +2469,17 @@ FUNCTION(gpu_next_packet_asm): @ (chain *)
     stmfd   sp!, {r4-r9,lr}
     .cfi_def_cfa_offset 4*7
     .cfi_rel_offset lr, 4*6
+    bl      gpu_next_packet
+    ldmfd   sp!, {r4-r9,pc}
+    .cfi_endproc
+
+@ in: r0: chain; out: r0: the packet or 0, r3: its length in words; changes r1-r9, r12
+gpu_next_packet:
     ldmia   r0, {r1-r8}
-    sub     lr, r1, #32        @ one line ahead: the entries lie at descending addresses
     sub     r8, r8, r6, lsl #3
     sub     r8, r8, r6, lsl #1
 0:
+    sub     r3, r1, #32        @ one line ahead: the entries lie at descending addresses
     cmp     r4, r5
     beq     8f
     cmp     r6, r7
@@ -2494,7 +2500,7 @@ FUNCTION(gpu_next_packet_asm): @ (chain *)
     bhs     2f
     bic     r9, r4, #3
     ldr     r4, [r1, r9]
-    pld     [lr, r9]
+    pld     [r3, r9]
     cmp     r4, r5
     cmpne   r4, #0x200000
     subhs   r12,r12,#1
@@ -2522,7 +2528,7 @@ FUNCTION(gpu_next_packet_asm): @ (chain *)
 6:
     stmib   r0, {r2-r8}
     add     r0, r2, #4
-    ldmfd   sp!, {r4-r9,pc}
+    bx      lr
 7:  @ changes of the drawing area need check_draw_to_display()
     cmp     r12,#0xe1
     cmpne   r12,#0xe2
@@ -2530,31 +2536,41 @@ FUNCTION(gpu_next_packet_asm): @ (chain *)
     beq     6b
 8:
     mov     r0, #0
-    ldmfd   sp!, {r4-r9,pc}
-    .cfi_endproc
+    bx      lr
 
-@ A polygon of a kind drawn lately: only the colours, the CLUT and the corners are new. Returns its GPU
-@ cycles, or 0 if renderer_do_cmd_list() has to look at all of it.
+@ Polygons of kinds drawn lately, also in the packets that follow: only the colours, the CLUT and the
+@ corners are new. Returns the first command that renderer_do_cmd_list() has to look at, or the end.
 @ polyHot: 0c clutAge, 10 area, 14 settings, 18 page, 1c current, 20 nextKey, 24 next
 @ polyAgain: 00 key, 10 triangle, 14 source, 16 cycles
-FUNCTION(poly_again_asm): @ (const u32 *packet, u32 cmd)
+@ run: 00 end of the packet, 04 chain or 0, 08 cycles so far, 0c cycles of the last polygon, 10 its command
+FUNCTION(poly_run_asm): @ (run *, const u32 *packet)
     .cfi_startproc
-    stmfd   sp!, {r4-r9,lr}
-    .cfi_def_cfa_offset 4*7
-    .cfi_rel_offset lr, 4*6
-    mov     r4, r0
-    mov     r5, r1
+    stmfd   sp!, {r3-r11,lr}
+    .cfi_def_cfa_offset 4*10
+    .cfi_rel_offset lr, 4*9
+    mov     r10,r0
+    ldr     r11,[r0]           @ end
+    mov     r4, r1
+    ldr     r8, [r1]           @ colour
     ldr     r6, =ESYM(polyHot)
-    ldr     r8, [r4]           @ colour
-    bic     r2, r5, #8
+10:
+    mov     r5, r8, lsr #24
     and     r7, r5, #4
     mov     r7, r7, lsr #2     @ words from one corner to the next
+    bic     r2, r5, #8
+    movs    r1, r5, lsl #28    @ carry: Gouraud, negative: a quad
+    adc     r7, r7, #1
+    add     r1, r7, r7, lsl #1
+    addmi   r1, r1, r7
+    addcc   r1, r1, #1
+    add     r1, r4, r1, lsl #2
+    cmp     r1, r11
+    bhi     9f
+    str     r1, [sp]           @ the command after this one
     tst     r5, #0x10
-    add     r7, r7, #1
     beq     1f
 
     @ Gouraud: are all the colours the same?
-    add     r7, r7, #1
     ldr     r1, [r4, r7, lsl #2]
     ldr     r3, =0xf8f8f8
     eor     r1, r1, r8
@@ -2718,7 +2734,30 @@ FUNCTION(poly_again_asm): @ (const u32 *packet, u32 cmd)
     blx     r12
 6:
     ldrh    r0, [r9, #0x16]
-    ldmfd   sp!, {r4-r9,pc}
+    ldr     r1, [r10,#8]
+    ldr     r4, [sp]
+    str     r0, [r10,#0x0c]
+    add     r1, r1, r0
+    str     r1, [r10,#8]
+    cmp     r4, r11
+    bne     6f
+    str     r5, [r10,#0x10]
+    ldr     r0, [r10,#4]
+    cmp     r0, #0
+    beq     9f
+    bl      gpu_next_packet
+    cmp     r0, #0
+    moveq   r4, r11
+    beq     9f
+    ldr     r6, =ESYM(polyHot)
+    mov     r4, r0
+    add     r11,r0, r3, lsl #2
+6:
+    ldr     r8, [r4]
+    mov     r1, r8, lsr #29
+    cmp     r1, #1
+    beq     10b
+    b       9f
 
 7:
     ldr     r2, [r9]
@@ -2729,7 +2768,10 @@ FUNCTION(poly_again_asm): @ (const u32 *packet, u32 cmd)
     str     r2, [r6, #0x20]
     str     r9, [r6, #0x24]
     str     r0, [r6, #0x1c]
-    ldmfd   sp!, {r4-r9,pc}
+9:
+    str     r11,[r10]
+    mov     r0, r4
+    ldmfd   sp!, {r3-r11,pc}
     .cfi_endproc
     .ltorg
 

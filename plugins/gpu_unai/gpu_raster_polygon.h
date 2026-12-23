@@ -266,7 +266,7 @@ extern "C" { struct PolyAgain {
 	u8 blend, text; u16 unused16;
 	u32 unused;
 } polyAgain[16] __attribute__((aligned(32)));
-// What every polygon needs, in one cache line. poly_again_asm() uses it as well.
+// What every polygon needs, in one cache line. poly_run_asm() uses it as well.
 struct PolyHot {
 	PolySpanKind now;
 	u32 clutAge;  // in the top halfword
@@ -274,7 +274,7 @@ struct PolyHot {
 	u16 unused16;
 	u32 settings, page;  // parts of the key
 	PolyAgain *current;  // whose data are in polyRows
-	u32 nextKey;         // of the polygon that poly_again_asm() left to the others
+	u32 nextKey;         // of the polygon that poly_run_asm() left to the others
 	PolyAgain *next;
 	u32 unused[6];
 	PolySpanKind seen[8];
@@ -731,7 +731,7 @@ static noinline void polyRowsArea()
 static noinline void polySkipTexture(const PtrUnion packet, bool is_quad, bool gouraud)
 {
 	u32 u0 = 255, v0 = 255, u1 = 0, v1 = 0;
-	polyHot.next = NULL;  // poly_again_asm() would not come here
+	polyHot.next = NULL;  // poly_run_asm() would not come here
 	for (int i = 0; i < 3 + is_quad; i++) {
 		const u32 uv = le32_to_u32(packet.U4[2 + i * (gouraud ? 3 : 2)]);
 		u0 = Min2(u0, uv & 0xff);

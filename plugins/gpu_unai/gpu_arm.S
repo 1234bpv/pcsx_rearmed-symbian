@@ -1240,6 +1240,11 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count, u32 dv)
     add     r8,  r8, r10, lsl #5
     add     lr,  lr, r10, lsl #10
 .endif
+.if \is_dither && \semit == 1    @ the light is limited before the background is added
+    usat    r9,  #13, r9
+    usat    r8,  #18, r8
+    usat    lr,  #23, lr
+.endif
 .if \semit == 1
     and     r10, r11, #0x001f
     and     r12, r11, #0x03e0

@@ -74,6 +74,17 @@ extern unsigned int ndrc_symbian_fastcount(void);
 
 #define MULS(var, const)	(SCALE((var) * (const), AAN_CONST_BITS))
 
+#if defined(MDEC_ARM_ASM) && defined(PS1_STAGE2_PROFILE)
+int mdec_asm = 1; // the bench compares both
+#elif defined(MDEC_ARM_ASM)
+#define mdec_asm 1
+#else
+#define mdec_asm 0
+#endif
+
+#if !defined(MDEC_ARM_ASM) || defined(PS1_STAGE2_PROFILE)
+#define MDEC_C
+
 static inline void fillcol(int *blk, int val) {
 	blk[0 * DSIZE] = blk[1 * DSIZE] = blk[2 * DSIZE] = blk[3 * DSIZE]
 		= blk[4 * DSIZE] = blk[5 * DSIZE] = blk[6 * DSIZE] = blk[7 * DSIZE] = val;
@@ -215,6 +226,8 @@ static void idct(int *block,int used_col) {
 	}
 }
 
+#endif // MDEC_C
+
 // full scale (JPEG)
 // Y/Cb/Cr[0...255] -> R/G/B[0...255]
 // R = 1.000 * (Y) + 1.400 * (Cr - 128)
@@ -300,6 +313,13 @@ static inline void mdec_row4bw(u32 *d, const int *y) {
 // byte stores. image must be word aligned: DMA addresses are masked to words and every
 // length is a whole number of words, so it is, and block_buffer is aligned for the same
 // reason.
+#ifdef MDEC_ARM_ASM
+// mdec_arm.S
+const u16 *mdec_rl2blk_arm(int *blk, const u16 *rl, const int *iq_uv, const int *iq_y);
+void mdec_yuv2rgb24_arm(const int *blk, u8 *image);
+void mdec_yuv2rgb15_arm(const int *blk, u16 *image, int stp);
+#endif
+
 static void yuv2rgb24(int *blk, u8 *image) {
 	const int *Crblk = blk;
 	const int *Cbblk = blk + DSIZE2;
@@ -310,6 +330,12 @@ static void yuv2rgb24(int *blk, u8 *image) {
 
 #ifdef HAVE_ARMV6
 	asm("" : "+r" (k));
+#endif
+#ifdef MDEC_ARM_ASM
+	if (mdec_asm && !Config.Mdec) {
+		mdec_yuv2rgb24_arm(blk, image);
+		return;
+	}
 #endif
 	if (!Config.Mdec) {
 		// y is the chroma row: it covers pixel rows 2y and 2y + 1. Y1..Y4 follow each
@@ -428,7 +454,8 @@ static void iqtab_init(int *iqtab, const unsigned char *iq_y) {
 
 #define	MDEC_END_OF_DATA	0xfe00
 
-static const unsigned short *rl2blk(int *blk, const unsigned short *mdec_rl) {
+#ifdef MDEC_C
+static const unsigned short *rl2blk_c(int *blk, const unsigned short *mdec_rl) {
 	int i, k, q_scale, rl, used_col;
  	int *iqtab;
 
@@ -467,6 +494,17 @@ static const unsigned short *rl2blk(int *blk, const unsigned short *mdec_rl) {
 		blk += DSIZE2;
 	}
 	return mdec_rl;
+}
+#endif
+
+static const unsigned short *rl2blk(int *blk, const unsigned short *mdec_rl) {
+#ifdef MDEC_ARM_ASM
+	if (mdec_asm)
+		return mdec_rl2blk_arm(blk, mdec_rl, iq_uv, iq_y);
+#endif
+#ifdef MDEC_C
+	return rl2blk_c(blk, mdec_rl);
+#endif
 }
 
 #define	MAKERGB15(r, g, b, a)	(SWAP16(a | ((b) << 10) | ((g) << 5) | (r)))
@@ -516,6 +554,12 @@ static inline void yuv2rgb15(int *blk, unsigned short *image) {
 	int *Crblk = blk;
 	int *Cbblk = blk + DSIZE2;
 
+#ifdef MDEC_ARM_ASM
+	if (mdec_asm && !Config.Mdec) {
+		mdec_yuv2rgb15_arm(blk, image, mdec.reg0 & MDEC0_STP);
+		return;
+	}
+#endif
 	if (!Config.Mdec) {
 		for (y = 0; y < 16; y += 2, Crblk += 4, Cbblk += 4, Yblk += 8, image += 24) {
 			if (y == 8) Yblk += DSIZE2;

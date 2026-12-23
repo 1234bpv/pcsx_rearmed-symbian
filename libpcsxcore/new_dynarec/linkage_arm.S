@@ -558,7 +558,7 @@ FUNCTION(jump_handle_swl):
 	mov	r12,r0,lsr #12
 	ldr	r3, [r3, r12, lsl #2]
 	lsls	r3, #1
-	bcs	jump_handle_swx_interp
+	bcs	swl_io
 	add	r3, r0, r3
 	mov	r0, r2
 	tst	r3, #2
@@ -588,7 +588,7 @@ FUNCTION(jump_handle_swr):
 	mov	r12,r0,lsr #12
 	ldr	r3, [r3, r12, lsl #2]
 	lsls	r3, #1
-	bcs	jump_handle_swx_interp
+	bcs	swr_io
 	add	r3, r0, r3
 	and	r12,r3, #3
 	mov	r0, r2
@@ -603,13 +603,61 @@ FUNCTION(jump_handle_swr):
 	strh	r2, [r3, #1]
 	bx	lr
 
-jump_handle_swx_interp: /* almost never happens */
-	ldr	r3, [fp, #LO_last_count]
-	add	r0, fp, #LO_psxRegs
-	add	r2, r3, r2
-	str	r2, [fp, #LO_cycle]           /* PCSX cycles */
-	bl	execI
-	b	jump_to_new_pc
+/* The caller goes on in its block with the guest registers it holds, so the store
+ * is made of the ones the handlers know.
+ * r0 = address, r1 = data, r2 = cycles, r3 = handler_tab; returns cycles in r0 */
+swl_io:
+	stmfd	sp!, {r4, r5, r6, lr}
+	and	r12, r0, #3
+	mov	r4, r3
+	mov	r5, r0
+	mov	r6, r1
+	bic	r0, r0, #3
+	cmp	r12, #2
+	bhi	swx_io_w32
+	beq	1f
+	tst	r12, r12
+	beq	2f
+	lsr	r1, #16			@ 1
+	b	swx_io_w16
+1:
+	lsl	r1, #8			@ 2
+	lsr	r1, #16
+	bl	jump_handler_write16
+	mov	r3, r4
+	mov	r0, r5
+2:
+	lsr	r1, r6, #24		@ 0
+	b	swx_io_w8
+
+swr_io:
+	stmfd	sp!, {r4, r5, r6, lr}
+	ands	r12, r0, #3
+	mov	r4, r3
+	mov	r5, r0
+	mov	r6, r1
+	beq	swx_io_w32
+	cmp	r12, #2
+	uxtheq	r1, r1			@ 2
+	beq	swx_io_w16
+	uxtb	r1, r1			@ 1, 3
+	bhi	swx_io_w8
+	bl	jump_handler_write8
+	mov	r3, r4
+	add	r0, r5, #1
+	lsl	r1, r6, #8
+	lsr	r1, #16
+swx_io_w16:
+	bl	jump_handler_write16
+	b	1f
+swx_io_w8:
+	bl	jump_handler_write8
+	b	1f
+swx_io_w32:
+	bl	jump_handler_write32
+1:
+	mov	r0, r2
+	ldmfd	sp!, {r4, r5, r6, pc}
 
 .macro rcntx_read_mode0 num
 	/* r0 = address, r2 = cycles */

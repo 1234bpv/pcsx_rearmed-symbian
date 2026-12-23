@@ -306,6 +306,89 @@ FUNCTION(scale_samples): @ (int *samples, int count, int vol)
 
 @ Take samples at a fixed step while the position is inside the block of 28.
 @ in: r3 -> position, 16.16, updated; out: r0: the end of what was written
+FUNCTION(add_level): @ (int *SSumLR, int count, int l, int r)
+    stmfd       sp!, {r4-r11}
+    subs        r1, r1, #4
+    blt         1f
+0:
+    ldmia       r0, {r4-r11}
+    subs        r1, r1, #4
+    add         r4, r4, r2
+    add         r5, r5, r3
+    add         r6, r6, r2
+    add         r7, r7, r3
+    add         r8, r8, r2
+    add         r9, r9, r3
+    add         r10,r10,r2
+    add         r11,r11,r3
+    stmia       r0!, {r4-r11}
+    bge         0b
+1:
+    adds        r1, r1, #4
+    beq         3f
+2:
+    ldmia       r0, {r4,r5}
+    subs        r1, r1, #1
+    add         r4, r4, r2
+    add         r5, r5, r3
+    stmia       r0!, {r4,r5}
+    bgt         2b
+3:
+    ldmfd       sp!, {r4-r11}
+    bx          lr
+
+
+FUNCTION(fill_samples): @ (short *dst, int count, int value), count is above 0
+    stmfd       sp!, {r4-r6,lr}
+    pkhbt       r2, r2, r2, lsl #16
+    tst         r0, #2
+    strneh      r2, [r0], #2
+    subne       r1, r1, #1
+    mov         r3, r2
+    mov         r4, r2
+    mov         r5, r2
+    subs        r1, r1, #8
+0:
+    stmgeia     r0!, {r2-r5}
+    subges      r1, r1, #8
+    bge         0b
+    adds        r1, r1, #8
+    ldmeqfd     sp!, {r4-r6,pc}
+1:
+    strh        r2, [r0], #2
+    subs        r1, r1, #1
+    bgt         1b
+    ldmfd       sp!, {r4-r6,pc}
+
+
+FUNCTION(pack_samples): @ (short *dst, const int *src, int count)
+    stmfd       sp!, {r4-r8,lr}
+    tst         r0, #2
+    ldrne       r3, [r1], #4
+    subne       r2, r2, #1
+    strneh      r3, [r0], #2
+    subs        r2, r2, #8
+    blt         1f
+0:
+    ldmia       r1!, {r3-r8,r12,lr}
+    subs        r2, r2, #8
+    pkhbt       r3, r3, r4, lsl #16
+    pkhbt       r4, r5, r6, lsl #16
+    pkhbt       r5, r7, r8, lsl #16
+    pkhbt       r6, r12,lr, lsl #16
+    stmia       r0!, {r3-r6}
+    bge         0b
+1:
+    adds        r2, r2, #8
+    ldmeqfd     sp!, {r4-r8,pc}
+2:
+    ldr         r3, [r1], #4
+    subs        r2, r2, #1
+    strh        r3, [r0], #2
+    bgt         2b
+    ldmfd       sp!, {r4-r8,pc}
+
+
 FUNCTION(hold_samples): @ (int *dst, int *end, const short *block, int *pos, int sinc)
     ldr         r12,[sp]
     stmfd       sp!, {r4-r9,lr}

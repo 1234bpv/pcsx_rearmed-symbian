@@ -704,6 +704,10 @@ static void mix_chan_rvb(int *SSumLR, int count, int lv, int rv, int *rvb)
 
 // 0x0800-0x0bff  Voice 1
 // 0x0c00-0x0fff  Voice 3
+#ifdef HAVE_ARMV6
+extern void pack_samples(unsigned short *dst, const int *src, int count);
+#endif
+
 static noinline void do_decode_bufs(unsigned short *mem, int which,
  int count, int decode_pos)
 {
@@ -711,12 +715,27 @@ static noinline void do_decode_bufs(unsigned short *mem, int which,
  const int *src = ChanBuf;
  int cursor = decode_pos;
 
+#ifdef HAVE_ARMV6
+ while (count > 0)
+  {
+   int n;
+   cursor &= 0x1ff;
+   n = 0x200 - cursor;
+   if (n > count)
+    n = count;
+   pack_samples(dst + cursor, src, n);
+   src += n;
+   cursor += n;
+   count -= n;
+  }
+#else
  while (count-- > 0)
   {
    cursor &= 0x1ff;
    dst[cursor] = *src++;
    cursor++;
   }
+#endif
 
  // decode_pos is updated and irqs are checked later, after voice loop
 }

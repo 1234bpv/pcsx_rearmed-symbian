@@ -76,6 +76,24 @@ INLINE void SkipCD(int ns_to, int decode_pos)
 // asm code; count is even and above 0, cd_copy is aligned to a word, gains are pairs of s16
 extern void mix_cd(int *SSumLR, const unsigned int *src, unsigned short *cd_copy,
   int count, int l_gains, int r_gains);
+extern void add_level(int *SSumLR, int count, int l, int r);
+extern void fill_samples(unsigned short *dst, int count, int value);
+#else
+static void add_level(int *SSumLR, int count, int l, int r)
+{
+ int i;
+ for (i = 0; i < count; i++)
+  {
+   SSumLR[i * 2] += l;
+   SSumLR[i * 2 + 1] += r;
+  }
+}
+
+static void fill_samples(unsigned short *dst, int count, int value)
+{
+ while (count-- > 0)
+  *dst++ = value;
+}
 #endif
 
 // The ring is empty: the same value till the end.
@@ -85,27 +103,22 @@ static void mix_cd_value(int *SSumLR, int *RVB, int ns_to, int cursor, uint32_t 
  int l1 = (short)v, r1 = (short)(v >> 16);
  int l = (l1 * vll + r1 * vrl) >> 15;
  int r = (r1 * vrr + l1 * vlr) >> 15;
- int i;
+ int n;
 
  ssat32_to_16(l);
  ssat32_to_16(r);
  if ((l | r) && (spu.spuCtrl & CTRL_CD))
-  for (i = 0; i < ns_to; i++)
-   {
-    SSumLR[i * 2] += l;
-    SSumLR[i * 2 + 1] += r;
-   }
+  add_level(SSumLR, ns_to, l, r);
  if ((l | r) && (spu.spuCtrl & CTRL_CDREVERB))
-  for (i = 0; i < ns_to; i++)
-   {
-    RVB[i * 2] += l;
-    RVB[i * 2 + 1] += r;
-   }
- for (; ns_to > 0; ns_to--)
+  add_level(RVB, ns_to, l, r);
+ for (; ns_to > 0; ns_to -= n)
   {
-   spu.spuMem[cursor] = HTOLE16(v);
-   spu.spuMem[cursor + 0x400/2] = HTOLE16(v >> 16);
-   cursor = (cursor + 1) & 0x1ff;
+   n = 0x200 - cursor;
+   if (n > ns_to)
+    n = ns_to;
+   fill_samples(spu.spuMem + cursor, n, HTOLE16(v));
+   fill_samples(spu.spuMem + cursor + 0x400/2, n, HTOLE16(v >> 16));
+   cursor = (cursor + n) & 0x1ff;
   }
 }
 

@@ -2392,6 +2392,279 @@ poly_utx_rows_asm_m poly_utx_rows_st2_asm, 2
 poly_utx_rows_asm_m poly_utx_rows_st3_asm, 3
 
 
+@ The next packet of a display list if it is for the renderer as well, the same steps as in
+@ gpu_next_packet(), or NULL. Every entry costs 10 cycles, a packet 5 and its length more.
+@ chain: rambase, list, len, addr, ld_addr, count, ld_count, cycles
+.align 5
+FUNCTION(gpu_next_packet_asm): @ (chain *)
+    .cfi_startproc
+    stmfd   sp!, {r4-r9,lr}
+    .cfi_def_cfa_offset 4*7
+    .cfi_rel_offset lr, 4*6
+    ldmia   r0, {r1-r8}
+    sub     lr, r1, #32        @ one line ahead: the entries lie at descending addresses
+    sub     r8, r8, r6, lsl #3
+    sub     r8, r8, r6, lsl #1
+0:
+    cmp     r4, r5
+    beq     8f
+    cmp     r6, r7
+    moveq   r5, r4
+    moveq   r7, r7, lsl #1
+    tst     r4, #0x800000
+    bne     8f
+    add     r6, r6, #1
+    bic     r9, r4, #0x600000
+    bic     r9, r9, #3
+    ldr     r4, [r1, r9]
+    sub     r12,r7, r6
+    subs    r12,r12,#2
+    blt     2f
+1:  @ empty entries, as in skip_empty_entries()
+    cmp     r4, r5
+    cmpne   r4, #0x200000
+    bhs     2f
+    bic     r9, r4, #3
+    ldr     r4, [r1, r9]
+    pld     [lr, r9]
+    cmp     r4, r5
+    cmpne   r4, #0x200000
+    subhs   r12,r12,#1
+    bhs     2f
+    bic     r9, r4, #3
+    ldr     r4, [r1, r9]
+    subs    r12,r12,#2
+    bge     1b
+2:
+    add     r12,r12,#2
+    movs    r3, r4, lsr #24    @ len
+    sub     r6, r7, r12
+    bic     r4, r4, #0xff000000
+    beq     0b
+    add     r2, r1, r9
+    ldr     r12,[r2, #4]
+    add     r8, r8, r3
+    add     r8, r8, #5
+    add     r8, r8, r6, lsl #3
+    add     r8, r8, r6, lsl #1
+    mov     r12,r12,lsr #24
+    sub     r1, r12,#0x20
+    cmp     r1, #0x60
+    bhs     7f
+6:
+    stmib   r0, {r2-r8}
+    add     r0, r2, #4
+    ldmfd   sp!, {r4-r9,pc}
+7:  @ changes of the drawing area need check_draw_to_display()
+    cmp     r12,#0xe1
+    cmpne   r12,#0xe2
+    cmpne   r12,#0xe6
+    beq     6b
+8:
+    mov     r0, #0
+    ldmfd   sp!, {r4-r9,pc}
+    .cfi_endproc
+
+@ A polygon of a kind drawn lately: only the colours, the CLUT and the corners are new. Returns its GPU
+@ cycles, or 0 if renderer_do_cmd_list() has to look at all of it.
+@ polyHot: 0c clutAge, 10 area, 14 settings, 18 page, 1c current, 20 nextKey, 24 next
+@ polyAgain: 00 key, 10 triangle, 14 source, 16 cycles
+FUNCTION(poly_again_asm): @ (const u32 *packet, u32 cmd)
+    .cfi_startproc
+    stmfd   sp!, {r4-r9,lr}
+    .cfi_def_cfa_offset 4*7
+    .cfi_rel_offset lr, 4*6
+    mov     r4, r0
+    mov     r5, r1
+    ldr     r6, =ESYM(polyHot)
+    ldr     r8, [r4]           @ colour
+    bic     r2, r5, #8
+    and     r7, r5, #4
+    mov     r7, r7, lsr #2     @ words from one corner to the next
+    tst     r5, #0x10
+    add     r7, r7, #1
+    beq     1f
+
+    @ Gouraud: are all the colours the same?
+    add     r7, r7, #1
+    ldr     r1, [r4, r7, lsl #2]
+    ldr     r3, =0xf8f8f8
+    eor     r1, r1, r8
+    tst     r1, r3
+    bne     1f
+    ldr     r1, [r4, r7, lsl #3]
+    eor     r1, r1, r8
+    tst     r1, r3
+    bne     1f
+    tst     r5, #8
+    beq     0f
+    add     r1, r7, r7, lsl #1
+    ldr     r1, [r4, r1, lsl #2]
+    eor     r1, r1, r8
+    tst     r1, r3
+    bne     1f
+0:
+    orr     r2, r2, #8
+    and     r1, r8, r3
+    ldr     r3, =0x808080
+    teq     r1, r3
+    orreq   r2, r2, #0x80      @ unlit: no such key
+1:
+    tst     r5, #4
+    ldreq   r3, [r6, #0x18]
+    addne   r3, r4, r7, lsl #2
+    ldrneh  r3, [r3, #2*4+2]   @ the texture page is next to the coordinates of the second corner
+    movne   r3, r3, lsl #23
+    ldr     r12,[r6, #0x14]
+    orr     r2, r2, r3
+    ldr     r9, =ESYM(polyAgain)
+    eor     r3, r2, r2, lsr #1
+    eor     r3, r3, r2, lsr #23
+    eor     r3, r3, r2, lsr #27
+    and     r3, r3, #15
+    add     r9, r9, r3, lsl #5
+    ldr     r3, [r9]
+    ldrb    lr, [r6, #0x10]    @ area
+    orr     r2, r2, r12
+    cmp     r3, r2
+    bne     8f
+    cmp     lr, #0
+    beq     8f
+    and     r3, r5, #0x0c
+    cmp     r3, #0x0c
+    bne     2f
+
+    @ a textured rectangle in scale becomes a sprite
+    add     r1, r4, #4
+    ldr     r12,[r1, r7, lsl #2]!   @ x, y of corner 1
+    ldr     lr, [r1, r7, lsl #2]    @ 2
+    ldr     r3, [r4, #4]            @ 0
+    eor     r0, r12,r3
+    movs    r0, r0, lsr #16
+    eoreq   r0, lr, r3
+    moveqs  r0, r0, lsl #16
+    bne     2f
+    ldrb    r0, [r1, #4]       @ u
+    ldrb    r1, [r4, #8]
+    sxth    r12,r12
+    sxth    r3, r3
+    sub     r0, r0, r1
+    sub     r12,r12,r3
+    sub     r0, r12,r0
+    add     r0, r0, #1
+    cmp     r0, #2
+    bls     8f
+2:
+    ldr     r12,[r6, #0x1c]
+    cmp     r12,r9
+    beq     0f
+    mov     r0, r9
+    bl      ESYM(polyAgainUse)
+0:
+    ldrb    r12,[r9, #0x14]    @ source
+    ldr     r3, =ESYM(polyRows)
+    ldr     r1, [r4, #2*4]
+    cmp     r12,#4
+    mov     r1, r1, lsl #1
+    mov     r1, r1, lsr #17    @ place of the CLUT
+    bhs     4f
+    cmp     r12,#2
+    blo     3f
+
+    @ 4bpp, one light
+    bic     r2, r8, #0xff000000
+    ldrne   r2, =0x808080
+    eor     r12,r1, r1, lsr #6
+    eor     r12,r12,r2, lsr #3
+    eor     r12,r12,r2, lsr #14
+    ldr     r0, =ESYM(polyCluts)
+    and     r12,r12,#31
+    ldr     lr, [r6, #0x0c]
+    add     r0, r0, r12,lsl #7
+    ldr     r12,[r0, #0x60]
+    str     r0, [r3, #0x24]    @ entries
+    ldr     r3, [r0, #0x64]
+    orr     lr, lr, r1
+    cmp     r12,lr
+    cmpeq   r3, r2
+    beq     6f
+    bl      ESYM(polyClutLight)
+    b       6f
+
+3:  @ no texture
+    and     r0, r8, #0xf8
+    and     r1, r8, #0xf800
+    and     r2, r8, #0xf80000
+    mov     r0, r0, lsr #3
+    orr     r0, r0, r1, lsr #6
+    orr     r0, r0, r2, lsr #9
+    str     r0, [r3, #0x4c]
+    b       6f
+
+4:
+    bhi     5f
+    @ 4bpp, Gouraud
+    eor     r12,r1, r1, lsr #6
+    ldr     r0, =ESYM(polySplits)
+    and     r12,r12,#15
+    add     r12,r12,r12,lsl #1
+    ldr     lr, [r6, #0x0c]
+    add     r0, r0, r12,lsl #6
+    str     r0, [r3, #0x24]
+    ldr     r12,[r0, #0xa0]
+    orr     lr, lr, r1
+    cmp     r12,lr
+    beq     6f
+    bl      ESYM(polyClutSplit)
+    b       6f
+
+5:
+    cmp     r12,#6
+    beq     5f
+    @ 8bpp, one light
+    mov     r0, r1
+    bic     r1, r8, #0xff000000
+    bl      ESYM(polyClut8)
+    tst     r0, #0xff
+    beq     7f
+    b       6f
+5:  @ 8bpp, the colours of the CLUT itself
+    ldr     r2, [r3, #0x8c]    @ vram-2
+    add     r2, r2, #2
+    add     r1, r2, r1, lsl #5
+    str     r1, [r3, #0x24]
+6:
+    ldr     r8, =ESYM(polyRows)
+    ldr     r12,[r9, #0x10]
+    mov     r0, r8
+    add     r1, r4, #4
+    mov     r2, r7
+    blx     r12
+    tst     r5, #8
+    beq     6f
+    ldr     r12,[r9, #0x10]
+    mov     r0, r8
+    add     r1, r4, r7, lsl #2
+    add     r1, r1, #4
+    mov     r2, r7
+    blx     r12
+6:
+    ldrh    r0, [r9, #0x16]
+    ldmfd   sp!, {r4-r9,pc}
+
+7:
+    ldr     r2, [r9]
+8:
+    tst     r2, #0x80
+    movne   r9, #0
+    mov     r0, #0
+    str     r2, [r6, #0x20]
+    str     r9, [r6, #0x24]
+    str     r0, [r6, #0x1c]
+    ldmfd   sp!, {r4-r9,pc}
+    .cfi_endproc
+    .ltorg
+
 @ The first half of a triangle's work for the row loops above: the same numbers as polyRowsTriangle() in
 @ gpu_raster_polygon.h, which also takes the triangles cut by the upper or the lower edge of the drawing
 @ area. Two coordinates or two vertices share a register, so most steps do the work of two.

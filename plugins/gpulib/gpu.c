@@ -1147,7 +1147,7 @@ uint32_t *gpu_next_packet(void)
   gpu.chain.ld_addr = ld_addr;
   gpu.chain.count = count;
   gpu.chain.ld_count = ld_count;
-  gpu.chain_cycles_sum += cycles + 5 + len;
+  gpu.chain.cycles += cycles + 5 + len;
   return list + 1;
 }
 
@@ -1209,17 +1209,18 @@ long GPUdmaChain(uint32_t *rambase, uint32_t start_addr,
         // Mostly a packet is one primitive, for the renderer.
         uint32_t old_e3 = gpu.ex_regs[3];
         int cmd, done;
-        gpu.chain.rambase = rambase;
+        gpu.chain.rambase = progress_addr ? NULL : rambase;
         gpu.chain.list = list;
         gpu.chain.len = len;
         gpu.chain.addr = addr;
         gpu.chain.ld_addr = ld_addr;
         gpu.chain.count = count;
         gpu.chain.ld_count = ld_count;
-        gpu.chain.active = !progress_addr;
+        gpu.chain.cycles = 0;
         done = renderer_do_cmd_list(list + 1, len, gpu.ex_regs,
                  &gpu.chain_cycles_sum, &gpu.chain_cycles_last, &cmd);
-        gpu.chain.active = 0;
+        gpu.chain.rambase = NULL;
+        gpu.chain_cycles_sum += gpu.chain.cycles;
         list = gpu.chain.list;
         len = gpu.chain.len;
         addr = gpu.chain.addr;

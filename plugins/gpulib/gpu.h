@@ -81,13 +81,14 @@ struct psx_gpu {
   int chain_cycles_sum, chain_cycles_last;
   uint32_t ex_regs[8];  // in native endian
   struct {
-    uint32_t *rambase, *list;      // the packet being drawn
+    uint32_t *rambase;             // NULL if the renderer may not go on by itself
+    uint32_t *list;                // the packet being drawn
     int len;
     uint32_t addr;                 // of the next one
     uint32_t ld_addr;              // loop detection
     int count, ld_count;
-    int active;                    // may the renderer go on by itself?
-  } chain;
+    int cycles;                    // of the packets found by the renderer
+  } chain;                         // gpu_next_packet_asm() uses it as well
   struct psx_gpu_screen screen;
   uint32_t zero;
   struct {

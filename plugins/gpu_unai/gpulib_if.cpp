@@ -89,6 +89,7 @@ static inline int unaiCfTimeSelected(unsigned cf)
 #include "gpu_raster_line.h"
 
 // GPU internal polygon drawing functions
+#include "../gpulib/gpu_timing.h"
 #include "gpu_raster_polygon.h"
 
 // GPU internal sprite drawing functions
@@ -353,7 +354,6 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, u32 cmd_word)
 }
 #endif
 
-#include "../gpulib/gpu_timing.h"
 
 // Strip lower 3 bits of each color and determine if lighting should be used:
 static inline bool need_lighting(u32 rgb_raw)
@@ -473,6 +473,8 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
   }
 
   polyRowsArea();
+  polyAgainDrop();
+  const int glr = unai_glr;
 
 next_packet:
   for (; list < list_end; list += 1 + len)
@@ -484,9 +486,19 @@ next_packet:
       break;
     }
 
+#if defined(POLY_ROWS_ASM) && !defined(UNAI_CF_TIME) && !defined(UNAI_DRAWSTATS)
+    if ((cmd >> 5) == 1 && !glr) {
+      const u32 cycles = poly_again_asm(list, cmd);
+      if (cycles) {
+        gput_sum(cpu_cycles_sum, cpu_cycles, cycles);
+        continue;
+      }
+    }
+#endif
+
     #define PRIM cmd
     PtrUnion packet;
-    if ((cmd >> 5) == 1 && !unai_glr) {
+    if ((cmd >> 5) == 1 && !glr) {
       packet.ptr = list;  // polygons do not change it
     } else {
       copy_packet(gpu_unai.PacketBuffer.U4, list, len + 1);
@@ -960,14 +972,17 @@ next_packet:
       case 0xE1 ... 0xE6: { // Draw settings
         u32 cmd_word = le32_to_u32(gpu_unai.PacketBuffer.U4[0]);
         ex_regs[(cmd_word >> 24) & 7] = cmd_word;
+        const u32 mode = gpu_unai.GPU_GP1;
         gpuGP0Cmd_0xEx(gpu_unai, cmd_word);
         polyRowsArea();
+        if (cmd == 0xE2 || cmd == 0xE6 || ((mode ^ gpu_unai.GPU_GP1) & 0x600))
+          polyAgainDrop();
       } break;
     }
     // The same primitive to the MBX rasterizer. Handled here rather than in each case:
     // page and CLUT are set by packet handlers, and at this point all state
     // is already current. Field order mirrors enum TGlrState in glrender.cpp.
-    if (!glr_sent && unai_glr)
+    if (!glr_sent && glr)
       glr_send(cmd);
 #ifdef GPU_UNAI_PRIMSTATS
     // The rasterizer no longer sees the command code, so the area accumulated in
@@ -1037,8 +1052,12 @@ next_packet:
 #endif
   }
 
-  if (gpu.chain.active && list == list_end) {
+  if (gpu.chain.rambase && list == list_end) {
+#ifdef POLY_ROWS_ASM
+    le32_t *next = (le32_t *)gpu_next_packet_asm(&gpu.chain);
+#else
     le32_t *next = (le32_t *)gpu_next_packet();
+#endif
     if (next) {
       list = list_start = next;
       list_end = list + gpu.chain.len;

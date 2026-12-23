@@ -237,16 +237,16 @@ static bool polyUseTriangle(const PolyVertex *vbuf, int tri_num, const PolyVerte
 // Neighbours use a few CLUTs by turns, hence the tables. A key is the place of
 //  the CLUT and the age of the VRAM, whatever writes VRAM calls polyClutsDrop().
 ///////////////////////////////////////////////////////////////////////////////
-static struct PolyClut {
+extern "C" { struct PolyClut {
 	u32 entries[16];
 	u32 clut[8];
 	u32 key, light, unused[6];
 } polyCluts[32] __attribute__((aligned(32)));
-static struct PolySplit {
+struct PolySplit {
 	u32 entries[32];
 	u32 clut[8];
 	u32 key, unused[7];
-} polySplits[16] __attribute__((aligned(32)));
+} polySplits[16] __attribute__((aligned(32))); }
 
 typedef void (*PolyRowsFn)(void *);
 enum { POLY_SPANS, POLY_PLAIN, POLY_4BPP_LIT, POLY_4BPP, POLY_4BPP_G, POLY_8BPP_LIT, POLY_8BPP };
@@ -256,15 +256,29 @@ struct PolySpanKind {
 	u16 key;           // number of the driver + 1
 	u8 source, setup;  // setup: triangles in assembler
 };
-// What every polygon needs, in one cache line.
-static struct {
+// All that follows from the command, the texture page and the settings, one cache line each.
+//  key: page << 23 | number of the settings << 8 | command, with "Gouraud, but of one colour" for "quad"
+extern "C" { struct PolyAgain {
+	u32 key;
+	const le16_t *src; u32 mask; PolyRowsFn rows;
+	void (*triangle)(void *, const void *, u32);
+	u8 source, unused8; u16 cycles;
+	u8 blend, text; u16 unused16;
+	u32 unused;
+} polyAgain[16] __attribute__((aligned(32)));
+// What every polygon needs, in one cache line. poly_again_asm() uses it as well.
+struct PolyHot {
 	PolySpanKind now;
 	u32 clutAge;  // in the top halfword
 	u8 area, step;  // see polyRowsArea()
 	u16 unused16;
-	u32 unused[3];
+	u32 settings, page;  // parts of the key
+	PolyAgain *current;  // whose data are in polyRows
+	u32 nextKey;         // of the polygon that poly_again_asm() left to the others
+	PolyAgain *next;
+	u32 unused[6];
 	PolySpanKind seen[8];
-} polyHot __attribute__((aligned(32))) = { { 0, 0, 0, 0, 0 }, 0x10000 };
+} polyHot __attribute__((aligned(32))) = { { 0, 0, 0, 0, 0 }, 0x10000, 0, 0, 0, 0x100 }; }
 #define POLY_CLUT_CHECK 0xffff     // no key: compare the colours every time
 
 // 256 entries are too many to compare or to light ahead: the key is the CLUT
@@ -276,7 +290,7 @@ static struct {
 } polyLit8 __attribute__((aligned(32)));
 
 // Shared with the row loops in gpu_arm.S, which advance the first four fields and dst.
-static struct {
+extern "C" { struct PolyRows {
 	u32 u; fixed x3, x4; u32 v;    // x3, x4 are fixed_ONE - 1 ahead, u and v fixed_HALF
 	s32 du3; fixed dx3, dx4; s32 dv3;
 	const le16_t *src; const u32 *entries; s32 du4; u32 mask; s32 dv4; le16_t *dst; s32 xmin, xmax;
@@ -285,7 +299,7 @@ static struct {
 	u32 offset, area_max, area_min;  // y << 16 | x
 	le16_t *vram; void (*rowLoop)(void *);
 	u32 pad[3], scratch[10];
-} polyRows __attribute__((aligned(32)));
+} polyRows __attribute__((aligned(32))); }
 
 #ifndef PS1_NO_DIAG
 int unai_lit = 127;  // flat: 1 - 4bpp, 2 - 8bpp; Gouraud: 4 - 4bpp, 8 - 8bpp; 16 - untextured; 32 - 4bpp blend 1..3; 64 - set-up
@@ -315,7 +329,7 @@ static bool polyClutRead(u32 *copy, u32 &key, u32 place, bool changed)
 	return true;
 }
 
-static noinline void polyClutLight(PolyClut &c, u32 place, u32 light)
+extern "C" noinline void polyClutLight(PolyClut &c, u32 place, u32 light)
 {
 	if (polyClutRead(c.clut, c.key, place, c.light != light)) {
 		c.light = light;
@@ -323,7 +337,7 @@ static noinline void polyClutLight(PolyClut &c, u32 place, u32 light)
 	}
 }
 
-static noinline void polyClutSplit(PolySplit &c, u32 place)
+extern "C" noinline void polyClutSplit(PolySplit &c, u32 place)
 {
 	if (!polyClutRead(c.clut, c.key, place, false))
 		return;
@@ -366,6 +380,11 @@ static bool polyRows8(const le16_t *clut, u32 light)
 	polyRows.clut = clut;
 	polyRows.light = light;
 	return true;
+}
+
+extern "C" bool polyClut8(u32 place, u32 light)
+{
+	return polyRows8((const le16_t *)gpu_unai.vram + (place << 4), light);
 }
 
 static noinline void polySpanKind(u32 driver)
@@ -645,6 +664,35 @@ static const PolyTriangleFn polyTriangle[4] = {
 	poly_triangle_asm, poly_triangle_t_asm, poly_triangle_g_asm, poly_triangle_gt_asm
 };
 
+// The texture page has changed.
+static inline void polyPage(u16 tpage) { polyHot.page = (u32)tpage << 23; }
+
+// Any other setting that polyAgain depends on has changed, or may have.
+static noinline void polyAgainDrop()
+{
+	polyHot.current = NULL;
+	polyHot.settings += 0x100;
+	if (polyHot.settings > 0x7fff00) {
+		polyHot.settings = 0x100;
+		for (int i = 0; i < 16; i++)
+			polyAgain[i].key = 0;
+	}
+}
+
+// Another kind of polygon than the last one: as if renderer_do_cmd_list() had looked at it.
+extern "C" noinline void polyAgainUse(PolyAgain &a)
+{
+	polyRows.src = a.src;
+	polyRows.mask = a.mask;
+	polyRows.rowLoop = a.rows;
+	polyHot.page = a.key & 0xff800000;
+	polyHot.current = &a;
+	gpu_unai.GPU_GP1 = (gpu_unai.GPU_GP1 & ~0x1FF) | a.key >> 23;
+	gpu_unai.BLEND_MODE = a.blend;
+	gpu_unai.TEXT_MODE = a.text;
+	gpu_unai.inn.TBA = (le16_t *)a.src;
+}
+
 // After every change of the drawing area, the offset, the checkerboard and at the start of a list.
 static noinline void polyRowsArea()
 {
@@ -683,6 +731,20 @@ static noinline bool polyRowsDraw(const PtrUnion packet, bool is_quad, PolyType 
 	if (!step && polyHot.now.setup) {
 		const PolyTriangleFn triangle = polyTriangle[gouraud * 2 + tex];
 		polyRows.rowLoop = rows;
+		if (polyHot.next && !FastLightingEnabled()) {
+			PolyAgain &a = *polyHot.next;
+			a.key = polyHot.nextKey;
+			a.src = gpu_unai.inn.TBA;
+			a.mask = polyRows.mask;
+			a.rows = rows;
+			a.triangle = triangle;
+			a.source = polyHot.now.source;
+			a.blend = gpu_unai.BLEND_MODE;
+			a.text = gpu_unai.TEXT_MODE;
+			a.cycles = ptype & POLYATTR_GOURAUD ? tex ? gput_poly_base_gt() : gput_poly_base_g()
+			                                      : tex ? gput_poly_base_t() : gput_poly_base();
+			polyHot.current = &a;
+		}
 		triangle(&polyRows, &packet.U4[1], stride);
 		if (is_quad)
 			triangle(&polyRows, &packet.U4[1] + stride, stride);
@@ -715,6 +777,8 @@ static void polyClutsDrop()
 #else
 static inline bool polyRowsDraw(const PtrUnion, bool, PolyType, bool) { return false; }
 static inline void polyRowsArea() {}
+static inline void polyAgainDrop() {}
+static inline void polyPage(u16) {}
 static inline void polyClutsDrop() {}
 static inline PP polySpanDriver(u32 driver)
 {

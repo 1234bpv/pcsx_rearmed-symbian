@@ -237,7 +237,18 @@ FUNCTION(jump_vaddr_r7):
 	add	r0, r7, #0
 	.size	jump_vaddr_r7, .-jump_vaddr_r7
 FUNCTION(jump_vaddr_r0):
+	/* the same as in ndrc_get_addr_ht_param() */
 	ldr     r1, [fp, #LO_hash_table_ptr]
+	eor	r2, r0, r0, lsr #16
+	bic	r12, r0, #3
+	lsl	r2, r2, #16
+	add	r2, r1, r2, lsr #12
+	ldr	r3, [r2]
+	teq	r3, r12
+	ldrne	r3, [r2, #4]
+	ldreq	pc, [r2, #8]
+	teq	r3, r12
+	ldreq	pc, [r2, #12]
 	bl	ndrc_get_addr_ht
 	bx	r0
 	.size	jump_vaddr_r0, .-jump_vaddr_r0

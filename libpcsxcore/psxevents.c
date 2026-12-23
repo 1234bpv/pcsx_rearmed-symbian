@@ -26,9 +26,8 @@ u32 schedule_timeslice(psxRegisters *regs)
 	s32 min, dif;
 
 	min = PSXCLK;
-	for (i = 0; irqs != 0; i++, irqs >>= 1) {
-		if (!(irqs & 1))
-			continue;
+	for (; irqs != 0; irqs &= irqs - 1) {
+		i = __builtin_ctz(irqs);
 		dif = regs->event_cycles[i] - c;
 		//evprintf("  ev %d\n", dif);
 		if (0 < dif && dif < min)
@@ -67,9 +66,8 @@ void irq_test(psxCP0Regs *cp0)
 	u32 cycle = regs->cycle;
 	u32 irq, irq_bits;
 
-	for (irq = 0, irq_bits = regs->interrupt; irq_bits != 0; irq++, irq_bits >>= 1) {
-		if (!(irq_bits & 1))
-			continue;
+	for (irq_bits = regs->interrupt; irq_bits != 0; irq_bits &= irq_bits - 1) {
+		irq = __builtin_ctz(irq_bits);
 		if ((s32)(cycle - regs->event_cycles[irq]) >= 0) {
 			// note: irq_funcs() also modify regs->interrupt
 			regs->interrupt &= ~(1u << irq);

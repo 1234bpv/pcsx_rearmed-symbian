@@ -1283,7 +1283,7 @@ void *ndrc_get_addr_ht_param(struct ht_entry *ht, unsigned int vaddr,
   u_int vaddr_a = vaddr & ~3;
   stat_inc(stat_ht_lookups);
 #ifdef PS1_STAGE2_PROFILE
-  // live = called from running code (mini_ht miss, block exit, cc_interrupt),
+  // live = called from running code (block exit, cc_interrupt; hits of jump_vaddr are not counted),
   // as opposed to dyna_linker's no_compile probes at link time.
   const u_int s2_live = (compile_mode == ndrc_cm_compile_live);
   g_s2_ht_live += s2_live;

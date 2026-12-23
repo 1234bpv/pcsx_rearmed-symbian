@@ -282,7 +282,7 @@ FUNCTION(cc_interrupt):
 	.align	2
 FUNCTION(jump_addrerror_ds): /* R3000E_AdEL / R3000E_AdES in r0 */
 	str	r1, [fp, #(LO_psxRegs + (34+8)*4)]  /* BadVaddr */
-	mov	r1, #1
+	mov	r1, #2
 	b	call_psxException
 FUNCTION(jump_addrerror):
 	str	r1, [fp, #(LO_psxRegs + (34+8)*4)]  /* BadVaddr */
@@ -290,7 +290,7 @@ FUNCTION(jump_addrerror):
 	b	call_psxException
 FUNCTION(jump_overflow_ds):
 	mov	r0, #(12<<2)  /* R3000E_Ov */
-	mov	r1, #1
+	mov	r1, #2
 	b	call_psxException
 FUNCTION(jump_overflow):
 	mov	r0, #(12<<2)
@@ -298,7 +298,7 @@ FUNCTION(jump_overflow):
 	b	call_psxException
 FUNCTION(jump_break_ds):
 	mov	r0, #(9<<2)  /* R3000E_Bp */
-	mov	r1, #1
+	mov	r1, #2
 	b	call_psxException
 FUNCTION(jump_break):
 	mov	r0, #(9<<2)

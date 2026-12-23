@@ -3140,13 +3140,17 @@ static void imm16_assemble(int i, const struct regstat *i_regs, int ccadj_)
           if(!((i_regs->isconst>>t)&1)) {
             int sum, do_exception_check = 0;
             if (s < 0) {
-              if(i_regs->regmap_entry[t]!=dops[i].rs1) emit_loadreg(dops[i].rs1,t);
+              s = t;
+              if(i_regs->regmap_entry[t]!=dops[i].rs1) {
+                if (is_addi) s = HOST_TEMPREG; // t may hold the only copy of the old value
+                emit_loadreg(dops[i].rs1,s);
+              }
               if (is_addi) {
-                emit_addimm_and_set_flags3(t, cinfo[i].imm, tmp);
+                emit_addimm_and_set_flags3(s, cinfo[i].imm, tmp);
                 do_exception_check = 1;
               }
               else
-                emit_addimm(t, cinfo[i].imm, t);
+                emit_addimm(s, cinfo[i].imm, t);
             } else {
               if (!((i_regs->wasconst >> s) & 1)) {
                 if (is_addi) {
@@ -4750,6 +4754,22 @@ static void do_unalignedwritestub(struct compile_state *st, int n)
   emit_jmp(stubs[n].retaddr); // return address
 }
 
+// i_regs is the state after the instruction, but its result was not written
+static void exception_stub_wb(struct compile_state *st, int i,
+  const struct regstat *i_regs)
+{
+  int rt = dops[i].rt1, hr = rt ? get_reg(i_regs->regmap, rt) : -1;
+  u_int dirty = i_regs->dirty;
+  if (hr >= 0 && !(((i_regs->wasdirty >> hr) & 1) && i_regs->regmap_entry[hr] == rt))
+    dirty &= ~(1u << hr);
+  wb_dirtys(i_regs->regmap, dirty);
+  st->is_delayslot = i > 0 && dops[i-1].is_jump;
+  if (st->is_delayslot && dops[i-1].rt1) { // the link is written after the slot
+    emit_movimm(st->start + i*4 + 4, HOST_TEMPREG);
+    emit_storereg(dops[i-1].rt1, HOST_TEMPREG);
+  }
+}
+
 static void do_overflowstub(struct compile_state *st, int n)
 {
   int i = stubs[n].a;
@@ -4758,8 +4778,9 @@ static void do_overflowstub(struct compile_state *st, int n)
   literal_pool(24);
   assem_debug("do_overflowstub %x\n", st->start + i*4);
   set_jump_target(stubs[n].addr, out);
-  wb_dirtys(regs[i].regmap, regs[i].dirty);
+  exception_stub_wb(st, i, i_regs);
   exception_assemble(st, i, i_regs, ccadj);
+  st->is_delayslot = 0;
 }
 
 static void do_alignmentstub(struct compile_state *st, int n)
@@ -4773,11 +4794,12 @@ static void do_alignmentstub(struct compile_state *st, int n)
   literal_pool(24);
   assem_debug("do_alignmentstub %x\n", st->start + i*4);
   set_jump_target(stubs[n].addr, out);
-  wb_dirtys(regs[i].regmap, regs[i].dirty);
+  exception_stub_wb(st, i, i_regs);
   if (stubs[n].b != 1)
     emit_mov(stubs[n].b, 1); // faulting address
   emit_movimm(cause, 0);
   exception_assemble(st, i, i_regs, ccadj);
+  st->is_delayslot = 0;
 }
 
 #ifndef multdiv_assemble
@@ -5367,6 +5389,10 @@ static int get_final_value(struct compile_state *st, int hr, int i, u_int *value
     if(regs[i+1].regmap[hr]!=reg) break;
     if(!((regs[i+1].isconst>>hr)&1)) break;
     if(dops[i+1].bt) break;
+    if(dops[i].may_except&&constmap[i][hr]!=constmap[i+1][hr]) {
+      *value=constmap[i][hr];
+      return 1;
+    }
     i++;
   }
   if(i<st->slen-1) {
@@ -5414,6 +5440,12 @@ static void load_consts(struct compile_state *st, signed char pre[],
     if (loaded)
       regs[i].loadedconst |= loaded & regmap_same(pre, regmap)
         & regmap_same(regmap, regs[i-1].regmap) & ~regmap_free(regmap);
+    if (dops[i-1].may_except) { // see get_final_value()
+      for_each_hr(hr, m, regs[i].loadedconst & regs[i].isconst & ALL_REGS) {
+        if (constmap[i-1][hr] != constmap[i][hr])
+          regs[i].loadedconst &= ~(1u << hr);
+      }
+    }
   }
   // Load 32-bit regs
   for_each_hr(hr, m, regs[i].isconst & ALL_REGS) {
@@ -8042,6 +8074,8 @@ static noinline NO_IVOPTS void pass2b_unneeded_regs(struct compile_state *st,
           temp_u|=(1LL<<dops[i].rt1)|(1LL<<dops[i].rt2);
           temp_u&=~((1LL<<dops[i].rs1)|(1LL<<dops[i].rs2));
           temp_u|=1;
+          if (dops[i+1].may_except)
+            temp_u=1;
           temp_gte_u|=gte_rt[i];
           temp_gte_u&=~gte_rs[i];
           st->unneeded_reg[i]=temp_u;
@@ -8100,7 +8134,8 @@ static noinline NO_IVOPTS void pass2b_unneeded_regs(struct compile_state *st,
     gte_u&=~gte_rs[i];
     if(gte_rs[i]&&dops[i].rt1&&(st->unneeded_reg[i+1]&(1ll<<dops[i].rt1)))
       gte_u|=gte_rs[i]&gte_unneeded[i+1]; // MFC2/CFC2 to dead register, unneeded
-    if (dops[i].may_except || dops[i].itype == RFE)
+    if (dops[i].may_except || dops[i].itype == RFE
+        || (dops[i].is_jump && dops[i+1].may_except))
     {
       // SYSCALL instruction, etc or conditional exception
       u=1;

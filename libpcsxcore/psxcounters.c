@@ -24,6 +24,7 @@
 #include "psxcounters.h"
 #include "psxevents.h"
 #include "gpu.h"
+#include "sio.h"
 //#include "debug.h"
 #define DebugVSync()
 
@@ -412,6 +413,7 @@ void psxRcntUpdate()
             rcnts[3].cycleStart += frameCycles();
             hSyncCount = 0;
             frame_counter++;
+            CloseIdleMcd();
 
             gpuSyncPluginSR();
             status = SWAP32(HW_GPU_STATUS) | PSXGPU_FIELD;

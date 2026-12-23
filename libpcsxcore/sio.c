@@ -337,6 +337,7 @@ void LoadMcd(int mcd, char *str) {
 		return;
 	}
 
+	CloseMcd();
 	McdFlag[mcd - 1] |= 8; // mark as new
 	McdDisable[mcd - 1] = 0;
 
@@ -396,28 +397,51 @@ void LoadMcds(char *mcd1, char *mcd2) {
 	LoadMcd(2, mcd2);
 }
 
+// A save is a run of 128 byte writes, and opening and closing the file takes most of the time of each.
+// So it stays open for the run, but every write still goes to the system at once.
+static FILE *mcd_file;
+static char mcd_file_name[sizeof(Config.Mcd1)];
+static int mcd_file_header;
+static u32 mcd_file_frame;
+
+void CloseMcd(void) {
+	if (mcd_file != NULL)
+		fclose(mcd_file);
+	mcd_file = NULL;
+}
+
+// once a frame
+void CloseIdleMcd(void) {
+	if (mcd_file != NULL && frame_counter - mcd_file_frame > 60)
+		CloseMcd();
+}
+
 void SaveMcd(char *mcd, char *data, uint32_t adr, int size) {
 	FILE *f;
 
 	if (mcd == NULL || *mcd == 0 || strcmp(mcd, "none") == 0)
 		return;
 
-	f = fopen(mcd, "r+b");
-	if (f != NULL) {
+	if (mcd_file != NULL && strcmp(mcd, mcd_file_name) != 0)
+		CloseMcd();
+	if (mcd_file == NULL && strlen(mcd) < sizeof(mcd_file_name)) {
 		struct stat buf;
 
-		if (stat(mcd, &buf) != -1) {
-			if (buf.st_size == MCD_SIZE + 64)
-				fseek(f, adr + 64, SEEK_SET);
-			else if (buf.st_size == MCD_SIZE + 3904)
-				fseek(f, adr + 3904, SEEK_SET);
-			else
-				fseek(f, adr, SEEK_SET);
-		} else
-			fseek(f, adr, SEEK_SET);
-
-		fwrite(data + adr, 1, size, f);
-		fclose(f);
+		mcd_file = fopen(mcd, "r+b");
+		strcpy(mcd_file_name, mcd);
+		mcd_file_header = 0;
+		if (mcd_file != NULL && stat(mcd, &buf) != -1 &&
+		    (buf.st_size == MCD_SIZE + 64 || buf.st_size == MCD_SIZE + 3904))
+			mcd_file_header = buf.st_size - MCD_SIZE;
+	}
+	f = mcd_file;
+	if (f != NULL) {
+		mcd_file_frame = frame_counter;
+		if (fseek(f, adr + mcd_file_header, SEEK_SET) != 0 ||
+		    fwrite(data + adr, 1, size, f) != (size_t)size || fflush(f) != 0) {
+			SysPrintf("SaveMcd: write to %s failed\n", mcd);
+			CloseMcd();
+		}
 		return;
 	}
 

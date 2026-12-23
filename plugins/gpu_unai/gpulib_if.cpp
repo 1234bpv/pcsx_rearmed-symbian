@@ -99,6 +99,102 @@ static inline int unaiCfTimeSelected(unsigned cf)
 #include "gpu_command.h"
 
 /////////////////////////////////////////////////////////////////////////////
+// "Pixel skip". A game draws into two areas of VRAM by turns and the phone may show less than all of
+// their rows and columns: 180 rows of 240 in the upright N95. What is not on show is not drawn, unless
+// the game reads it back: then everything is drawn for a while. What it reads the first time has gaps.
+static struct {
+  bool on;
+  int w, h, x0, x1;    // of the picture
+  int buf[2], now;     // y << 16 | x of the last two places on display
+  u32 hold;            // frame up to which all is drawn
+  u8 runs[512];
+} s_skip;
+
+static bool skipOverlaps(int x, int y, int w, int h)
+{
+  for (int i = 0; i < 2; i++) {
+    const int bx = s_skip.buf[i] & 0xffff, by = s_skip.buf[i] >> 16;
+    if (x < bx + s_skip.w && x + w > bx && y < by + s_skip.h && y + h > by)
+      return true;
+  }
+  return false;
+}
+
+static void gpuSkipPage()
+{
+  if (!s_skip.on)
+    return;
+  const u32 page = gpu_unai.GPU_GP1, mode = page >> 7 & 3;
+  unai_skip_page = skipOverlaps((page & 15) << 6, (page & 16) << 4, 64 << Min2(mode, 2u), 256);
+}
+
+static u32 skipFrame() { return gpu.state.frame_count ? *gpu.state.frame_count : 0; }
+
+// After every change of the drawing area, before polyRowsArea().
+static void skipArea()
+{
+  unai_skip_runs = NULL;
+  if (!s_skip.on || unai_checker || (s32)(s_skip.hold - skipFrame()) > 0)
+    return;
+  const u16 *area = gpu_unai.DrawingArea;
+  for (int i = 0; i < 2; i++) {
+    const int bx = s_skip.buf[i] & 0xffff, by = s_skip.buf[i] >> 16;
+    if (area[0] >= bx && area[2] <= bx + s_skip.w && area[1] >= by && area[1] < by + s_skip.h) {
+      unai_skip_runs = s_skip.runs - by;
+      unai_skip_x0 = bx + s_skip.x0;
+      unai_skip_x1 = bx + s_skip.x1;
+      return;
+    }
+  }
+}
+
+static void skipList()
+{
+  const int src = gpu.screen.src_y << 16 | gpu.screen.src_x;
+  if (src != s_skip.buf[s_skip.now]) {
+    s_skip.now ^= 1;
+    s_skip.buf[s_skip.now] = src;
+    gpuSkipPage();
+  }
+  skipArea();
+}
+
+// The game reads this part of VRAM.
+extern "C" void gpu_unai_skip_read(int x, int y, int w, int h)
+{
+  if (!s_skip.on || !skipOverlaps(x, y, w, h))
+    return;
+  s_skip.hold = skipFrame() + 600;
+  skipArea();
+  polyRowsArea();
+}
+
+void gpuSkipTexture(u32 u0, u32 v0, u32 u1, u32 v1)
+{
+  const u32 page = gpu_unai.GPU_GP1, shift = 2 - Min2(page >> 7 & 3, 2u);
+  gpu_unai_skip_read(((page & 15) << 6) + (u0 >> shift), ((page & 16) << 4) + v0,
+                     (u1 >> shift) - (u0 >> shift) + 1, v1 - v0 + 1);
+}
+
+// The columns x0..x1-1 and the rows with used[y] of a w * h picture are on show; w = 0: everything.
+extern "C" void gpu_unai_set_view(int w, int h, int x0, int x1, const u8 *used)
+{
+  if (!s_skip.on || w != s_skip.w || h != s_skip.h)
+    s_skip.buf[0] = s_skip.buf[1] = -1;  // not known yet
+  s_skip.on = w > 0 && h <= 256;
+  unai_skip_page = false;
+  if (s_skip.on) {
+    s_skip.w = w; s_skip.h = h; s_skip.x0 = x0; s_skip.x1 = x1;
+    memset(s_skip.runs, 255, sizeof(s_skip.runs));
+    for (int y = h - 1; y >= 0; y--)
+      s_skip.runs[y] = !used[y] ? 0 : s_skip.runs[y + 1] == 255 ? 255 : s_skip.runs[y + 1] + 1;
+    gpuSkipPage();
+  }
+  skipArea();
+  polyRowsArea();
+}
+
+/////////////////////////////////////////////////////////////////////////////
 
 #ifndef GPU_UNAI_NO_OLD
 #define IS_OLD_RENDERER() gpu_unai.config.old_renderer
@@ -472,6 +568,8 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
     unai_checker = 0;
   }
 
+  if (s_skip.on)
+    skipList();
   polyRowsArea();
   polyAgainDrop();
   const int glr = unai_glr;
@@ -974,6 +1072,8 @@ next_packet:
         ex_regs[(cmd_word >> 24) & 7] = cmd_word;
         const u32 mode = gpu_unai.GPU_GP1;
         gpuGP0Cmd_0xEx(gpu_unai, cmd_word);
+        if (s_skip.on)
+          skipArea();
         polyRowsArea();
         if (cmd == 0xE2 || cmd == 0xE6 || ((mode ^ gpu_unai.GPU_GP1) & 0x600))
           polyAgainDrop();

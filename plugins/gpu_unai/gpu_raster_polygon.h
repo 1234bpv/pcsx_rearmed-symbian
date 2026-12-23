@@ -298,7 +298,7 @@ extern "C" { struct PolyRows {
 	u32 r, g, b; s32 dr3, dg3, db3, dr4, dg4, db4, unused; gcol_t gInc;  // Gouraud only
 	u32 offset, area_max, area_min;  // y << 16 | x
 	le16_t *vram; void (*rowLoop)(void *);
-	u32 pad[3], scratch[10];
+	void (*skipLoop)(void *); const u8 *runs; u32 pad, scratch[10];  // see poly_rows_skip_asm()
 } polyRows __attribute__((aligned(32))); }
 
 #ifndef PS1_NO_DIAG
@@ -664,6 +664,14 @@ static const PolyTriangleFn polyTriangle[4] = {
 	poly_triangle_asm, poly_triangle_t_asm, poly_triangle_g_asm, poly_triangle_gt_asm
 };
 
+// With "Pixel skip" the rows go through a loop that leaves out those not on show.
+extern "C" void poly_rows_skip_asm(void *);
+static inline PolyRowsFn polyRowsVia(PolyRowsFn rows)
+{
+	polyRows.skipLoop = rows;
+	return polyRows.runs ? poly_rows_skip_asm : rows;
+}
+
 // The texture page has changed.
 static inline void polyPage(u16 tpage) { polyHot.page = (u32)tpage << 23; }
 
@@ -684,7 +692,7 @@ extern "C" noinline void polyAgainUse(PolyAgain &a)
 {
 	polyRows.src = a.src;
 	polyRows.mask = a.mask;
-	polyRows.rowLoop = a.rows;
+	polyRows.rowLoop = polyRowsVia(a.rows);
 	polyHot.page = a.key & 0xff800000;
 	polyHot.current = &a;
 	gpu_unai.GPU_GP1 = (gpu_unai.GPU_GP1 & ~0x1FF) | a.key >> 23;
@@ -707,6 +715,31 @@ static noinline void polyRowsArea()
 	polyRows.area_max = (u32)gpu_unai.DrawingArea[3] << 16 | (u16)gpu_unai.DrawingArea[2];
 	polyRows.area_min = (u32)gpu_unai.DrawingArea[1] << 16 | (u16)gpu_unai.DrawingArea[0];
 	polyRows.vram = (le16_t *)gpu_unai.vram - 1;
+	polyRows.runs = unai_skip_runs;
+	if (unai_skip_runs) {
+		const s32 xmin = Max2(polyRows.xmin, unai_skip_x0), xmax = Min2(polyRows.xmax, unai_skip_x1);
+		if (xmin < xmax) {
+			polyRows.xmin = xmin;
+			polyRows.xmax = xmax;
+			polyRows.area_max = (polyRows.area_max & 0xffff0000) | xmax;
+			polyRows.area_min = (polyRows.area_min & 0xffff0000) | xmin;
+		}
+	}
+	polyRows.rowLoop = polyRowsVia(polyRows.skipLoop);
+}
+
+static noinline void polySkipTexture(const PtrUnion packet, bool is_quad, bool gouraud)
+{
+	u32 u0 = 255, v0 = 255, u1 = 0, v1 = 0;
+	polyHot.next = NULL;  // poly_again_asm() would not come here
+	for (int i = 0; i < 3 + is_quad; i++) {
+		const u32 uv = le32_to_u32(packet.U4[2 + i * (gouraud ? 3 : 2)]);
+		u0 = Min2(u0, uv & 0xff);
+		u1 = Max2(u1, uv & 0xff);
+		v0 = Min2(v0, uv >> 8 & 0xff);
+		v1 = Max2(v1, uv >> 8 & 0xff);
+	}
+	gpuSkipTexture(u0, v0, u1, v1);
 }
 
 // False if there is no row loop for this polygon: the functions with the span drivers have to draw it.
@@ -720,11 +753,14 @@ static noinline bool polyRowsDraw(const PtrUnion packet, bool is_quad, PolyType 
 		gpu_unai.inn.bgr0888 = colour & 0xffffff;
 	else
 		gpu_unai.inn.PixelData = GPU_RGB16(colour);
+	if (tex && unai_skip_page)
+		polySkipTexture(packet, is_quad, ptype & POLYATTR_GOURAUD);
 	if (!polyHot.area)
 		return false;
-	const PolyRowsFn rows = polyRowsFor();
-	if (!rows)
+	const PolyRowsFn direct = polyRowsFor();
+	if (!direct)
 		return false;
+	const PolyRowsFn rows = polyRowsVia(direct);
 
 	const int step = polyHot.step;
 	const int stride = 1 + tex + (ptype & POLYATTR_GOURAUD ? 1 : 0);
@@ -736,7 +772,7 @@ static noinline bool polyRowsDraw(const PtrUnion packet, bool is_quad, PolyType 
 			a.key = polyHot.nextKey;
 			a.src = gpu_unai.inn.TBA;
 			a.mask = polyRows.mask;
-			a.rows = rows;
+			a.rows = direct;
 			a.triangle = triangle;
 			a.source = polyHot.now.source;
 			a.blend = gpu_unai.BLEND_MODE;

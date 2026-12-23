@@ -56,6 +56,13 @@ int unai_checker_phase;
 // and the phase the buffer shown since then was drawn with.
 int unai_checker_src = -1;
 int unai_checker_shown;
+// "Pixel skip": what the screen of the phone does not show of the two buffers on display is not drawn
+// (gpu_unai_set_view() in gpulib_if.cpp). NULL unless the drawing area lies in one of them; else by row
+// of VRAM the number of rows to draw before the next one to skip, 0 for that one.
+const u8 *unai_skip_runs;
+s32 unai_skip_x0, unai_skip_x1;  // the columns on show
+bool unai_skip_page;             // the texture page has a part of the buffers
+void gpuSkipTexture(u32 u0, u32 v0, u32 u1, u32 v1);
 // 1 draws no span, 2 skips polygon setup as well, 3 stops before the row loop.
 int unai_spanOff;
 // Probe: forces every texel address to the base of the texture page, so a run

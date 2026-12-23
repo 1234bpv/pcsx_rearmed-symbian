@@ -648,6 +648,8 @@ unsigned int gpulib_vram_stats[6];
 
 /* The GL rasteriser keeps what it draws on the GPU; it is told before VRAM is read (Symbian port). */
 void glrVramRead(int x, int y, int w, int h) __attribute__((weak));
+/* gpu_unai leaves out what the phone does not show, unless the game reads it (Symbian port). */
+void gpu_unai_skip_read(int x, int y, int w, int h) __attribute__((weak));
 
 static noinline void start_vram_transfer(struct psx_gpu *gpu, uint32_t pos_word,
   uint32_t size_word, int is_read)
@@ -671,6 +673,8 @@ static noinline void start_vram_transfer(struct psx_gpu *gpu, uint32_t pos_word,
   if (is_read) {
     if (glrVramRead)
       glrVramRead(gpu->dma.x, gpu->dma.y, gpu->dma.w, gpu->dma.h);
+    if (gpu_unai_skip_read)
+      gpu_unai_skip_read(gpu->dma.x, gpu->dma.y, gpu->dma.w, gpu->dma.h);
     const uint16_t *mem = VRAM_MEM_XY(gpu->vram, gpu->dma.x, gpu->dma.y);
     gpu->status |= PSX_GPU_STATUS_IMG;
     // XXX: wrong for width 1
@@ -746,6 +750,8 @@ int do_vram_copy(uint16_t *vram, const uint32_t *ex_regs, const uint32_t *params
   renderer_flush_queues();
   if (glrVramCopy)
     glrVramCopy(sx, sy, dx, dy, w, h);
+  if (gpu_unai_skip_read)
+    gpu_unai_skip_read(sx, sy, w, h);
 
   if (unlikely((sx < dx && dx < sx + w) || sx + w > 1024 || dx + w > 1024 || msb))
   {

@@ -485,10 +485,13 @@ next_packet:
     }
 
     #define PRIM cmd
-    copy_packet(gpu_unai.PacketBuffer.U4, list, len + 1);
-
     PtrUnion packet;
-    packet.ptr = (void*)&gpu_unai.PacketBuffer;
+    if ((cmd >> 5) == 1 && !unai_glr) {
+      packet.ptr = list;  // polygons do not change it
+    } else {
+      copy_packet(gpu_unai.PacketBuffer.U4, list, len + 1);
+      packet.ptr = (void*)&gpu_unai.PacketBuffer;
+    }
     // Set where primitive has already been submitted to rasterizer from inside the case.
     int glr_sent = 0;
 
@@ -526,8 +529,8 @@ next_packet:
       case 0x25:
       case 0x26:
       case 0x27: {          // Textured 3-pt poly
-        gpuSetCLUT   (le32_to_u32(gpu_unai.PacketBuffer.U4[2]) >> 16);
-        gpuUseTexture(le32_to_u32(gpu_unai.PacketBuffer.U4[4]) >> 16);
+        gpuSetCLUT   (le32_to_u32(packet.U4[2]) >> 16);
+        gpuUseTexture(le32_to_u32(packet.U4[4]) >> 16);
 
         u32 driver_idx =
           Dithering |
@@ -537,7 +540,7 @@ next_packet:
         if (!FastLightingEnabled()) {
           driver_idx |= Lighting;
         } else {
-          if (!((gpu_unai.PacketBuffer.U1[0]>0x5F) && (gpu_unai.PacketBuffer.U1[1]>0x5F) && (gpu_unai.PacketBuffer.U1[2]>0x5F)))
+          if (!((packet.U1[0]>0x5F) && (packet.U1[1]>0x5F) && (packet.U1[2]>0x5F)))
             driver_idx |= Lighting;
         }
 
@@ -569,10 +572,10 @@ next_packet:
       case 0x2F: {          // Textured 4-pt poly
         u32 dithering = Dithering;
         u32 simplified_count;
-        gpuUseTexture(le32_to_u32(gpu_unai.PacketBuffer.U4[4]) >> 16);
+        gpuUseTexture(le32_to_u32(packet.U4[4]) >> 16);
         if (!dithering &&
             (simplified_count = prim_try_simplify_quad_t(gpu_unai.PacketBuffer.U4,
-              gpu_unai.PacketBuffer.U4)))
+              packet.U4)))
         {
           for (i = 0;; ) {
             textured_sprite(cpu_cycles_sum, cpu_cycles);
@@ -587,7 +590,7 @@ next_packet:
           }
           break;
         }
-        gpuSetCLUT(le32_to_u32(gpu_unai.PacketBuffer.U4[2]) >> 16);
+        gpuSetCLUT(le32_to_u32(packet.U4[2]) >> 16);
 
         u32 driver_idx =
           dithering |
@@ -597,7 +600,7 @@ next_packet:
         if (!FastLightingEnabled()) {
           driver_idx |= Lighting;
         } else {
-          if (!((gpu_unai.PacketBuffer.U1[0]>0x5F) && (gpu_unai.PacketBuffer.U1[1]>0x5F) && (gpu_unai.PacketBuffer.U1[2]>0x5F)))
+          if (!((packet.U1[0]>0x5F) && (packet.U1[1]>0x5F) && (packet.U1[2]>0x5F)))
             driver_idx |= Lighting;
         }
 
@@ -620,9 +623,9 @@ next_packet:
         // instantiation ptrs is fixed, we're stuck with this. (TODO)
         u8 gouraud = 129;
         if (!dithering) {
-          u32 xor_ = 0, rgb0 = le32_raw(gpu_unai.PacketBuffer.U4[0]);
+          u32 xor_ = 0, rgb0 = le32_raw(packet.U4[0]);
           for (i = 1; i < 3; i++)
-            xor_ |= rgb0 ^ le32_raw(gpu_unai.PacketBuffer.U4[i * 2]);
+            xor_ |= rgb0 ^ le32_raw(packet.U4[i * 2]);
           if ((xor_ & HTOLE32(0xf8f8f8)) == 0)
             gouraud = 0;
         }
@@ -648,15 +651,15 @@ next_packet:
       case 0x35:
       case 0x36:
       case 0x37: {          // Gouraud-shaded, textured 3-pt poly
-        gpuSetCLUT    (le32_to_u32(gpu_unai.PacketBuffer.U4[2]) >> 16);
-        gpuUseTexture (le32_to_u32(gpu_unai.PacketBuffer.U4[5]) >> 16);
+        gpuSetCLUT    (le32_to_u32(packet.U4[2]) >> 16);
+        gpuUseTexture (le32_to_u32(packet.U4[5]) >> 16);
         u32 dithering = Dithering;
         u8 lighting = Lighting;
         u8 gouraud = lighting ? (1<<7) : 0;
         if (lighting) {
-          u32 xor_ = 0, rgb0 = le32_raw(gpu_unai.PacketBuffer.U4[0]);
+          u32 xor_ = 0, rgb0 = le32_raw(packet.U4[0]);
           for (i = 1; i < 3; i++)
-            xor_ |= rgb0 ^ le32_raw(gpu_unai.PacketBuffer.U4[i * 3]);
+            xor_ |= rgb0 ^ le32_raw(packet.U4[i * 3]);
           if ((xor_ & HTOLE32(0xf8f8f8)) == 0) {
             gouraud = 0;
             if (!dithering && !need_lighting(rgb0))
@@ -689,9 +692,9 @@ next_packet:
         // See notes regarding '129' for 0x30..0x33 further above -senquack
         u8 gouraud = 129;
         if (!dithering) {
-          u32 xor_ = 0, rgb0 = le32_raw(gpu_unai.PacketBuffer.U4[0]);
+          u32 xor_ = 0, rgb0 = le32_raw(packet.U4[0]);
           for (i = 1; i < 4; i++)
-            xor_ |= rgb0 ^ le32_raw(gpu_unai.PacketBuffer.U4[i * 2]);
+            xor_ |= rgb0 ^ le32_raw(packet.U4[i * 2]);
           if ((xor_ & HTOLE32(0xf8f8f8)) == 0)
             gouraud = 0;
         }
@@ -719,10 +722,10 @@ next_packet:
       case 0x3F: {          // Gouraud-shaded, textured 4-pt poly
         u32 dithering = Dithering;
         u32 simplified_count;
-        gpuUseTexture(le32_to_u32(gpu_unai.PacketBuffer.U4[5]) >> 16);
+        gpuUseTexture(le32_to_u32(packet.U4[5]) >> 16);
         if (!dithering &&
              (simplified_count = prim_try_simplify_quad_gt(gpu_unai.PacketBuffer.U4,
-              gpu_unai.PacketBuffer.U4)))
+              packet.U4)))
         {
           for (i = 0;; ) {
             textured_sprite(cpu_cycles_sum, cpu_cycles);
@@ -737,13 +740,13 @@ next_packet:
           }
           break;
         }
-        gpuSetCLUT(le32_to_u32(gpu_unai.PacketBuffer.U4[2]) >> 16);
+        gpuSetCLUT(le32_to_u32(packet.U4[2]) >> 16);
         u8 lighting = Lighting;
         u8 gouraud = lighting ? (1<<7) : 0;
         if (lighting) {
-          u32 xor_ = 0, rgb0 = le32_raw(gpu_unai.PacketBuffer.U4[0]);
+          u32 xor_ = 0, rgb0 = le32_raw(packet.U4[0]);
           for (i = 1; i < 4; i++)
-            xor_ |= rgb0 ^ le32_raw(gpu_unai.PacketBuffer.U4[i * 3]);
+            xor_ |= rgb0 ^ le32_raw(packet.U4[i * 3]);
           if ((xor_ & HTOLE32(0xf8f8f8)) == 0) {
             gouraud = 0;
             if (!dithering && !need_lighting(rgb0))

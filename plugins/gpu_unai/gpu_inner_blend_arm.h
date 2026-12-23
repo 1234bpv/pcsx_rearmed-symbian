@@ -40,13 +40,9 @@ GPU_INLINE uint_fast16_t gpuBlendingARM(uint_fast16_t uSrc, uint_fast16_t uDst)
 		// mix = ((uSrc + uDst) - ((uSrc ^ uDst) & 0x0421)) >> 1;
 		asm ("eor %[mix], %[uSrc], %[uDst]\n\t" // uSrc ^ uDst
 		     "and %[mix], %[mix], %[mask]\n\t"  // ... & 0x0421
-		     "sub %[mix], %[uDst], %[mix]\n\t"  // uDst - ...
-		#ifdef HAVE_ARMV6
-		     "uhadd16 %[mix], %[uSrc], %[mix]\n\t"
-		#else
+		     "sub %[mix], %[uDst], %[mix]\n\t"  // uDst - ..., may be below 0: no uhadd16
 		     "add %[mix], %[uSrc], %[mix]\n\t"  // uSrc + ...
 		     "mov %[mix], %[mix], lsr #0x1\n\t" // ... >> 1
-		#endif
 		     : [mix] "=&r" (mix)
 		     : [uSrc] "r" (uSrc), [uDst] "r" (uDst), [mask] "r" (0x0420)); // 421
 	}

@@ -260,7 +260,9 @@ struct PolySpanKind {
 static struct {
 	PolySpanKind now;
 	u32 clutAge;  // in the top halfword
-	u32 unused[4];
+	u8 area, step;  // see polyRowsArea()
+	u16 unused16;
+	u32 unused[3];
 	PolySpanKind seen[8];
 } polyHot __attribute__((aligned(32))) = { { 0, 0, 0, 0, 0 }, 0x10000 };
 #define POLY_CLUT_CHECK 0xffff     // no key: compare the colours every time
@@ -417,7 +419,7 @@ static inline PP polySpanDriver(u32 driver)
 }
 
 // The row loop that draws the same as the driver given out last, or NULL.
-static PolyRowsFn polyRowsFor()
+static inline PolyRowsFn polyRowsFor()
 {
 	const le16_t *const clut = gpu_unai.inn.CBA;
 	const u32 place = (clut - (const le16_t *)gpu_unai.vram) >> 4;
@@ -635,44 +637,59 @@ static const PolyTriangleFn polyTriangle[4] = {
 	poly_triangle_asm, poly_triangle_t_asm, poly_triangle_g_asm, poly_triangle_gt_asm
 };
 
-static inline void polyRowsArea()
+// After every change of the drawing area, the offset, the checkerboard and at the start of a list.
+static noinline void polyRowsArea()
 {
+	polyHot.area = unai_checker != 1 && !gpu_unai.inn.ilace_mask && !gpu_unai_sw_off &&
+	               gpu_unai.DrawingArea[0] < gpu_unai.DrawingArea[2] &&
+	               gpu_unai.DrawingArea[1] < gpu_unai.DrawingArea[3];
+	polyHot.step = unai_checker >> 1;  // 1: "checkrow"
+	polyRows.xmin = gpu_unai.DrawingArea[0];
+	polyRows.xmax = gpu_unai.DrawingArea[2];
+	polyRows.stride = (FRAME_WIDTH * 2) << polyHot.step;
 	polyRows.offset = (u32)gpu_unai.DrawingOffset[1] << 16 | (u16)gpu_unai.DrawingOffset[0];
 	polyRows.area_max = (u32)gpu_unai.DrawingArea[3] << 16 | (u16)gpu_unai.DrawingArea[2];
 	polyRows.area_min = (u32)gpu_unai.DrawingArea[1] << 16 | (u16)gpu_unai.DrawingArea[0];
 	polyRows.vram = (le16_t *)gpu_unai.vram - 1;
 }
 
-// False if there is no row loop for this polygon.
-template<bool TEX, bool GOURAUD>
-static bool polyRowsDraw(const PtrUnion packet, bool is_quad, PolyType ptype)
+// False if there is no row loop for this polygon: the functions with the span drivers have to draw it.
+// Apart from them because of their stack frames: what is stored there does not come into the cache,
+// and so every return from them costs misses.
+static noinline bool polyRowsDraw(const PtrUnion packet, bool is_quad, PolyType ptype, bool gouraud)
 {
-	if (unai_checker == 1 || gpu_unai.inn.ilace_mask || gpu_unai_sw_off)
-		return false;
-	if (gpu_unai.DrawingArea[0] >= gpu_unai.DrawingArea[2] ||
-	    gpu_unai.DrawingArea[1] >= gpu_unai.DrawingArea[3])
+	const bool tex = ptype & POLYATTR_TEXTURE;
+	const u32 colour = le32_to_u32(packet.U4[0]);
+	if (tex)
+		gpu_unai.inn.bgr0888 = colour & 0xffffff;
+	else
+		gpu_unai.inn.PixelData = GPU_RGB16(colour);
+	if (!polyHot.area)
 		return false;
 	const PolyRowsFn rows = polyRowsFor();
 	if (!rows)
 		return false;
 
-	const int step = unai_checker >> 1;  // 1: "checkrow"
-	const int stride = 1 + (ptype & POLYATTR_TEXTURE ? 1 : 0) + (ptype & POLYATTR_GOURAUD ? 1 : 0);
-	polyRows.xmin = gpu_unai.DrawingArea[0];
-	polyRows.xmax = gpu_unai.DrawingArea[2];
-	polyRows.stride = (FRAME_WIDTH * 2) << step;
+	const int step = polyHot.step;
+	const int stride = 1 + tex + (ptype & POLYATTR_GOURAUD ? 1 : 0);
 	if (!step && polyHot.now.setup) {
-		const PolyTriangleFn triangle = polyTriangle[GOURAUD * 2 + TEX];
-		polyRowsArea();
+		const PolyTriangleFn triangle = polyTriangle[gouraud * 2 + tex];
 		polyRows.rowLoop = rows;
 		triangle(&polyRows, &packet.U4[1], stride);
 		if (is_quad)
 			triangle(&polyRows, &packet.U4[1] + stride, stride);
 		return true;
 	}
-	polyRowsTriangle<TEX, GOURAUD>(&packet.U4[1], stride, rows, step);
-	if (is_quad)
-		polyRowsTriangle<TEX, GOURAUD>(&packet.U4[1] + stride, stride, rows, step);
+	for (int i = 0; i <= is_quad; i++) {
+		const le32_t *v0 = &packet.U4[1] + i * stride;
+		if (gouraud) {
+			if (tex) polyRowsTriangle<true, true>(v0, stride, rows, step);
+			else     polyRowsTriangle<false, true>(v0, stride, rows, step);
+		} else {
+			if (tex) polyRowsTriangle<true, false>(v0, stride, rows, step);
+			else     polyRowsTriangle<false, false>(v0, stride, rows, step);
+		}
+	}
 	return true;
 }
 
@@ -688,6 +705,8 @@ static void polyClutsDrop()
 	}
 }
 #else
+static inline bool polyRowsDraw(const PtrUnion, bool, PolyType, bool) { return false; }
+static inline void polyRowsArea() {}
 static inline void polyClutsDrop() {}
 static inline PP polySpanDriver(u32 driver)
 {
@@ -705,10 +724,6 @@ void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 {
 	// Set up bgr555 color to be used across calls in inner driver
 	gpu_unai.inn.PixelData = GPU_RGB16(le32_to_u32(packet.U4[0]));
-#ifdef POLY_ROWS_ASM
-	if (polyRowsDraw<false, false>(packet, is_quad, ptype))
-		return;
-#endif
 
 	PolyVertex vbuf[4];
 	polyInitVertexBuffer(vbuf, packet, ptype, is_quad);
@@ -883,10 +898,6 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 	gpu_unai.inn.g8 = packet.U1[1];
 	gpu_unai.inn.b8 = packet.U1[2];
 
-#ifdef POLY_ROWS_ASM
-	if (polyRowsDraw<true, false>(packet, is_quad, ptype))
-		return;
-#endif
 	PolyVertex vbuf[4];
 	polyInitVertexBuffer(vbuf, packet, ptype, is_quad);
 
@@ -1232,10 +1243,6 @@ gpuDrawPolyG - Gouraud-shaded, untextured poly
 ----------------------------------------------------------------------*/
 void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad)
 {
-#ifdef POLY_ROWS_ASM
-	if (polyRowsDraw<false, true>(packet, is_quad, POLYTYPE_G))
-		return;
-#endif
 	PolyVertex vbuf[4];
 	polyInitVertexBuffer(vbuf, packet, POLYTYPE_G, is_quad);
 
@@ -1601,10 +1608,6 @@ gpuDrawPolyGT - Gouraud-shaded, textured poly
 ----------------------------------------------------------------------*/
 void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad)
 {
-#ifdef POLY_ROWS_ASM
-	if (polyRowsDraw<true, true>(packet, is_quad, POLYTYPE_GT))
-		return;
-#endif
 	PolyVertex vbuf[4];
 	polyInitVertexBuffer(vbuf, packet, POLYTYPE_GT, is_quad);
 

@@ -258,6 +258,7 @@ int renderer_init(void)
 
   SetupLightLUT();
   SetupDitheringConstants();
+  gpuSetTexture(gpu_unai.GPU_GP1);
 
   return 0;
 }
@@ -471,6 +472,8 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
     unai_checker = 0;
   }
 
+  polyRowsArea();
+
 next_packet:
   for (; list < list_end; list += 1 + len)
   {
@@ -515,7 +518,7 @@ next_packet:
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
-        UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyF(packet, driver, false));
+        UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, false, POLYTYPE_F, false)) gpuDrawPolyF(packet, driver, false));
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_poly_base());
       } break;
 
@@ -524,7 +527,7 @@ next_packet:
       case 0x26:
       case 0x27: {          // Textured 3-pt poly
         gpuSetCLUT   (le32_to_u32(gpu_unai.PacketBuffer.U4[2]) >> 16);
-        gpuSetTexture(le32_to_u32(gpu_unai.PacketBuffer.U4[4]) >> 16);
+        gpuUseTexture(le32_to_u32(gpu_unai.PacketBuffer.U4[4]) >> 16);
 
         u32 driver_idx =
           Dithering |
@@ -542,7 +545,7 @@ next_packet:
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
-        UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyFT(packet, driver, false));
+        UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, false, POLYTYPE_FT, false)) gpuDrawPolyFT(packet, driver, false));
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_poly_base_t());
       } break;
 
@@ -556,7 +559,7 @@ next_packet:
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
-        UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyF(packet, driver, true)); // is_quad = true
+        UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, true, POLYTYPE_F, false)) gpuDrawPolyF(packet, driver, true)); // is_quad = true
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_quad_base());
       } break;
 
@@ -566,7 +569,7 @@ next_packet:
       case 0x2F: {          // Textured 4-pt poly
         u32 dithering = Dithering;
         u32 simplified_count;
-        gpuSetTexture(le32_to_u32(gpu_unai.PacketBuffer.U4[4]) >> 16);
+        gpuUseTexture(le32_to_u32(gpu_unai.PacketBuffer.U4[4]) >> 16);
         if (!dithering &&
             (simplified_count = prim_try_simplify_quad_t(gpu_unai.PacketBuffer.U4,
               gpu_unai.PacketBuffer.U4)))
@@ -602,7 +605,7 @@ next_packet:
 #ifdef UNAI_DRAWSTATS
         unai_drawCnt[10]++;
 #endif
-        UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyFT(packet, driver, true)); // is_quad = true
+        UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, true, POLYTYPE_FT, false)) gpuDrawPolyFT(packet, driver, true)); // is_quad = true
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_quad_base_t());
       } break;
 
@@ -631,13 +634,13 @@ next_packet:
 #ifdef UNAI_DRAWSTATS
           unai_drawCnt[10]++;
 #endif
-          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyG(packet, driver, false)); }
+          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, false, POLYTYPE_G, true)) gpuDrawPolyG(packet, driver, false)); }
         else
             {
 #ifdef UNAI_DRAWSTATS
           unai_drawCnt[10]++;
 #endif
-          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyF(packet, driver, false, POLYTYPE_G)); }
+          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, false, POLYTYPE_G, false)) gpuDrawPolyF(packet, driver, false, POLYTYPE_G)); }
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_poly_base_g());
       } break;
 
@@ -646,7 +649,7 @@ next_packet:
       case 0x36:
       case 0x37: {          // Gouraud-shaded, textured 3-pt poly
         gpuSetCLUT    (le32_to_u32(gpu_unai.PacketBuffer.U4[2]) >> 16);
-        gpuSetTexture (le32_to_u32(gpu_unai.PacketBuffer.U4[5]) >> 16);
+        gpuUseTexture (le32_to_u32(gpu_unai.PacketBuffer.U4[5]) >> 16);
         u32 dithering = Dithering;
         u8 lighting = Lighting;
         u8 gouraud = lighting ? (1<<7) : 0;
@@ -668,13 +671,13 @@ next_packet:
 #ifdef UNAI_DRAWSTATS
           unai_drawCnt[10]++;
 #endif
-          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyGT(packet, driver, false)); } // is_quad = true
+          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, false, POLYTYPE_GT, true)) gpuDrawPolyGT(packet, driver, false)); } // is_quad = true
         else
             {
 #ifdef UNAI_DRAWSTATS
           unai_drawCnt[10]++;
 #endif
-          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyFT(packet, driver, false, POLYTYPE_GT)); }
+          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, false, POLYTYPE_GT, false)) gpuDrawPolyFT(packet, driver, false, POLYTYPE_GT)); }
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_poly_base_gt());
       } break;
 
@@ -700,13 +703,13 @@ next_packet:
 #ifdef UNAI_DRAWSTATS
           unai_drawCnt[10]++;
 #endif
-          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyG(packet, driver, true)); } // is_quad = true
+          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, true, POLYTYPE_G, true)) gpuDrawPolyG(packet, driver, true)); } // is_quad = true
         else
             {
 #ifdef UNAI_DRAWSTATS
           unai_drawCnt[10]++;
 #endif
-          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyF(packet, driver, true, POLYTYPE_G)); }
+          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, true, POLYTYPE_G, false)) gpuDrawPolyF(packet, driver, true, POLYTYPE_G)); }
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_quad_base_g());
       } break;
 
@@ -716,7 +719,7 @@ next_packet:
       case 0x3F: {          // Gouraud-shaded, textured 4-pt poly
         u32 dithering = Dithering;
         u32 simplified_count;
-        gpuSetTexture(le32_to_u32(gpu_unai.PacketBuffer.U4[5]) >> 16);
+        gpuUseTexture(le32_to_u32(gpu_unai.PacketBuffer.U4[5]) >> 16);
         if (!dithering &&
              (simplified_count = prim_try_simplify_quad_gt(gpu_unai.PacketBuffer.U4,
               gpu_unai.PacketBuffer.U4)))
@@ -755,13 +758,13 @@ next_packet:
 #ifdef UNAI_DRAWSTATS
           unai_drawCnt[10]++;
 #endif
-          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyGT(packet, driver, true)); } // is_quad = true
+          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, true, POLYTYPE_GT, true)) gpuDrawPolyGT(packet, driver, true)); } // is_quad = true
         else
             {
 #ifdef UNAI_DRAWSTATS
           unai_drawCnt[10]++;
 #endif
-          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, gpuDrawPolyFT(packet, driver, true, POLYTYPE_GT)); }
+          UNAI_POLY_PROBE UNAI_TIME_POLY(driver_idx, if (!polyRowsDraw(packet, true, POLYTYPE_GT, false)) gpuDrawPolyFT(packet, driver, true, POLYTYPE_GT)); }
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_quad_base_gt());
       } break;
 
@@ -955,6 +958,7 @@ next_packet:
         u32 cmd_word = le32_to_u32(gpu_unai.PacketBuffer.U4[0]);
         ex_regs[(cmd_word >> 24) & 7] = cmd_word;
         gpuGP0Cmd_0xEx(gpu_unai, cmd_word);
+        polyRowsArea();
       } break;
     }
     // The same primitive to the MBX rasterizer. Handled here rather than in each case:
@@ -1097,6 +1101,7 @@ void renderer_set_config(const struct rearmed_cbs *cbs)
   // VRAM. Pass it once - it does not relocate during the process.
   if (glrSetVram)
     glrSetVram(gpu.vram);
+  gpuSetTexture(gpu_unai.GPU_GP1);
   gpu_unai.config.old_renderer  = cbs->gpu_unai.old_renderer;
   gpu_unai.config.ilace_force   = cbs->gpu_unai.ilace_force;
   gpu_unai.config.lighting      = cbs->gpu_unai.lighting;

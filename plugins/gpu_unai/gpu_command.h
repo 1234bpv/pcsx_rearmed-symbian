@@ -51,6 +51,13 @@ void gpuSetTexture(u16 tpage)
 	gpu_unai.inn.TBA = &gpu_unai.vram[FRAME_OFFSET(tx, ty)];
 }
 
+// For the primitives: whatever else the page depends on goes through gpuSetTexture() when it changes.
+static inline void gpuUseTexture(u16 tpage)
+{
+	if ((gpu_unai.GPU_GP1 ^ tpage) & 0x1FF)
+		gpuSetTexture(tpage);
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 INLINE void gpuSetCLUT(u16 clut)
 {

@@ -159,6 +159,139 @@ static void skipList()
   skipArea();
 }
 
+/////////////////////////////////////////////////////////////////////////////
+// Row checkerboard. Each buffer of the game has a phase of its own, turned when the drawing area
+// moves into it from another one. Counting the flips on display instead turned the phase in the
+// middle of a picture whose drawing had begun before the flip: its background and what stands on
+// it then took different rows, and the interface flickered.
+struct CheckerBuf {
+  int at;                // y << 16 | x on display, -1: free
+  int phase;
+  bool half;             // drawn by half since its last turn
+  bool shown;            // put on display since its last turn: what comes next is a new picture
+  u32 seen;              // frame it was last on display
+};
+static struct {
+  CheckerBuf buf[3];     // the newest on display first
+  int now;               // of buf: drawn into; -1: none of them (a texture, or not known yet)
+  int last;              // place of the buffer turned last
+  u32 turned;            // frame of that turn
+  u32 hold;              // frame up to which all rows are drawn
+  u32 frame;
+} s_ck = { { { -1, 0, false, false, 0 }, { -1, 0, false, false, 0 }, { -1, 0, false, false, 0 } }, -1, -1, 0, 0, 0 };
+// For the log: turns, writes into the pictures past the rasteriser, turns with all rows drawn, place
+// (y << 16 | x) and size of the last such write.
+unsigned int unai_checkerCnt[5];
+
+// A place not on display for a while belongs to an earlier screen and may hold textures now.
+static bool checkerHas(int i, int x0, int y0, int x1, int y1)
+{
+  const CheckerBuf *b = &s_ck.buf[i];
+  const int bx = b->at & 0xffff, by = b->at >> 16;
+  return b->at >= 0 && s_ck.frame - b->seen <= 8 && x0 < bx + gpu.screen.hres && x1 > bx &&
+         y0 < by + gpu.screen.vres && y1 > by;
+}
+
+static void checkerApply()
+{
+  // A game drawing into one buffer never turns the phase, and its skipped rows would stay undrawn.
+  const bool on = s_ck.now >= 0 && s_ck.frame - s_ck.turned <= 8 && (s32)(s_ck.hold - s_ck.frame) <= 0;
+  unai_checker = on ? unai_checker_req : 0;
+  if (s_ck.now >= 0) {
+    unai_checker_phase = s_ck.buf[s_ck.now].phase;
+    s_ck.buf[s_ck.now].half |= on;
+  }
+}
+
+// After a change of the drawing area or offset.
+static void checkerArea()
+{
+  const u16 *area = gpu_unai.DrawingArea;
+  const int w = gpu.screen.hres, h = gpu.screen.vres;
+  int x = (area[0] + area[2]) >> 1, y = (area[1] + area[3]) >> 1;
+  // An area over both buffers: the offset tells which one is meant.
+  if (area[2] - area[0] >= w + (w >> 1) || area[3] - area[1] >= h + (h >> 1)) {
+    x = gpu_unai.DrawingOffset[0];
+    y = gpu_unai.DrawingOffset[1];
+  }
+  s_ck.now = -1;
+  for (int i = 0; i < 3; i++) {
+    if (checkerHas(i, x, y, x + 1, y + 1)) {
+      s_ck.now = i;
+      break;
+    }
+  }
+  const bool entered = s_ck.now >= 0 && s_ck.buf[s_ck.now].at != s_ck.last;
+  if (entered)
+    s_ck.last = s_ck.buf[s_ck.now].at;
+  // Some games go to and fro between the areas within one picture.
+  if (entered && s_ck.buf[s_ck.now].shown) {
+    CheckerBuf *b = &s_ck.buf[s_ck.now];
+    b->shown = false;
+    s_ck.turned = s_ck.frame;
+    b->phase ^= 1;
+    b->half = false;
+    unai_checkerCnt[0]++;
+    unai_checkerCnt[2] += (s32)(s_ck.hold - s_ck.frame) > 0;
+  }
+  checkerApply();
+}
+
+static void checkerList()
+{
+  const int src = ((int)gpu.screen.src_y << 16) | (u16)gpu.screen.src_x;
+  const u32 frame = skipFrame();
+  if (src == s_ck.buf[0].at && frame == s_ck.frame && unai_checker_req)
+    return;
+  if (!unai_checker_req) {
+    unai_checker = 0;
+    return;
+  }
+  s_ck.frame = frame;
+  if (src != s_ck.buf[0].at) {
+    int i = 1;
+    while (i < 2 && s_ck.buf[i].at != src)
+      i++;
+    CheckerBuf b = s_ck.buf[i];
+    if (b.at != src) {
+      b.at = src;
+      b.half = false;
+    }
+    for (; i > 0; i--)
+      s_ck.buf[i] = s_ck.buf[i - 1];
+    b.shown = true;
+    s_ck.buf[0] = b;
+  }
+  s_ck.buf[0].seen = frame;
+  checkerArea();
+}
+
+// Every row of a picture is written past the rasteriser (a background restored by a copy, a film):
+// what is then drawn on it by half would flicker.
+static void checkerWrite(int x, int y, int w, int h)
+{
+  for (int i = 0; i < 3; i++) {
+    if (checkerHas(i, x, y, x + w, y + h)) {
+      s_ck.hold = s_ck.frame + 60;
+      unai_checkerCnt[1]++;
+      unai_checkerCnt[3] = y << 16 | x;
+      unai_checkerCnt[4] = h << 16 | w;
+      checkerApply();
+      polyRowsArea();
+      return;
+    }
+  }
+}
+
+// Which rows of the picture on display are fresh: those with (row of VRAM + result) even; -1: all.
+extern "C" int gpu_unai_checker_rows(int x, int y)
+{
+  for (int i = 0; i < 3; i++)
+    if (s_ck.buf[i].at == ((y << 16) | x))
+      return s_ck.buf[i].half ? s_ck.buf[i].phase : -1;
+  return -1;
+}
+
 // The game reads this part of VRAM.
 extern "C" void gpu_unai_skip_read(int x, int y, int w, int h)
 {
@@ -546,28 +679,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
              cycles_sum_out, cycles_last, last_cmd);
   }
 
-  // Checkerboard phase: it turns every second change of the displayed area, so a game drawing
-  // into two buffers by turns gets the other half of each buffer the next time.
-  if (unai_checker_req) {
-    static int s_flips;
-    static u32 s_flipFrame;
-    const u32 now = gpu.state.frame_count ? *gpu.state.frame_count : 0;
-    const int src = ((int)gpu.screen.src_x << 16) | (u16)gpu.screen.src_y;
-    if (src != unai_checker_src) {
-      unai_checker_src = src;
-      // The buffer now shown was drawn with the phase in force until this flip.
-      unai_checker_shown = unai_checker_phase;
-      s_flips++;
-      s_flipFrame = now;
-    }
-    unai_checker_phase = (s_flips >> 1) & 1;
-    // A game drawing into one buffer, or a menu redrawn in place, never turns the phase: its skipped
-    // rows would stay undrawn, so it gets the full raster until it flips again.
-    unai_checker = (now - s_flipFrame <= 8) ? unai_checker_req : 0;
-  } else {
-    unai_checker = 0;
-  }
-
+  checkerList();
   if (s_skip.on)
     skipList();
   polyRowsArea();
@@ -1084,6 +1196,8 @@ next_packet:
         ex_regs[(cmd_word >> 24) & 7] = cmd_word;
         const u32 mode = gpu_unai.GPU_GP1;
         gpuGP0Cmd_0xEx(gpu_unai, cmd_word);
+        if (unai_checker_req && cmd >= 0xE3 && cmd <= 0xE5)
+          checkerArea();
         if (s_skip.on)
           skipArea();
         polyRowsArea();
@@ -1215,6 +1329,8 @@ void renderer_update_caches(int x, int y, int w, int h, int state_changed)
   polyClutsDrop();
   if (glrInvalidateRect)
     glrInvalidateRect(x, y, w, h);
+  if (unai_checker_req)
+    checkerWrite(x, y, w, h);
 }
 
 void renderer_flush_queues(void)

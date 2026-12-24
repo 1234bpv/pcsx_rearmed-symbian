@@ -45,17 +45,13 @@
 // 9 sprite pixels textured, 10 polygon primitives, 11 row-loop iterations.
 unsigned int unai_drawCnt[12];
 // Checkerboard rasterising of polygons: 1 (probe "checker") draws only the pixels with
-// (x + y + phase) even, 2 (probe "checkrow") only the rows with (y + phase) even. The phase turns
-// every second display flip, so each of a game's two buffers gets the other half next time.
+// (x + y + phase) even, 2 (probe "checkrow") only the rows with (y + phase) even. The phase is that
+// of the buffer drawn into and turns each time the game comes back to it (gpulib_if.cpp).
 int unai_checker;
 // What the frontend asked for; unai_checker is what is in force (gpulib_if.cpp turns it off while the
 // game does not turn buffers, or the skipped rows would never be drawn).
 int unai_checker_req;
 int unai_checker_phase;
-// For the frontend's reconstruction: the displayed area the phase logic last saw (x << 16 | y)
-// and the phase the buffer shown since then was drawn with.
-int unai_checker_src = -1;
-int unai_checker_shown;
 // "Pixel skip": what the screen of the phone does not show of the two buffers on display is not drawn
 // (gpu_unai_set_view() in gpulib_if.cpp). NULL unless the drawing area lies in one of them; else by row
 // of VRAM the number of rows to draw before the next one to skip, 0 for that one.
@@ -187,7 +183,10 @@ static le16_t* gpuPixelSpanFn(le16_t* pDst, uintptr_t data, ptrdiff_t incr, size
 		col = (u16)data;
 	}
 
+	const bool rows = unai_checker == 2;
 	do {
+		if (rows && ((((uintptr_t)pDst - (uintptr_t)gpu_unai.vram) >> 11) + unai_checker_phase) & 1)
+			goto endpixel;
 		if (!CF_GOURAUD)
 		{   // NO GOURAUD
 			if (!CF_MASKCHECK && !CF_BLEND) {

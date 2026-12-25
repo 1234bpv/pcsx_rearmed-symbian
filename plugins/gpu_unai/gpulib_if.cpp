@@ -340,13 +340,15 @@ extern "C" void gpu_unai_set_view(int w, int h, int x0, int x1, const u8 *used)
 // also lighting and semi-transparency, meaning textures are drawn without modulation.
 // Call BEFORE renderer_init - that is where the config is copied into the working struct.
 extern "C" void gpu_unai_set_config(int pixel_skip, int ilace_force,
-                                    int lighting, int fast_lighting, int blending)
+                                    int lighting, int fast_lighting, int blending,
+                                    int dithering)
 {
   gpu_unai_config_ext.pixel_skip    = pixel_skip ? 1 : 0;
   gpu_unai_config_ext.ilace_force   = ilace_force & 7;
   gpu_unai_config_ext.lighting      = lighting ? 1 : 0;
   gpu_unai_config_ext.fast_lighting = fast_lighting ? 1 : 0;
   gpu_unai_config_ext.blending      = blending ? 1 : 0;
+  gpu_unai_config_ext.dithering     = dithering ? 1 : 0;
 }
 
 // The MBX rasterizer lives in the frontend because the GL context is there; hence weak symbols -
@@ -522,10 +524,11 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, u32 cmd_word)
   switch (num) {
     case 1: {
       // GP0(E1h) - Draw Mode setting (aka "Texpage")
-      u32 cur_texpage = gpu_unai.GPU_GP1 & 0x7FF;
-      u32 new_texpage = cmd_word & 0x7FF;
+      // with the two bits that mirror rectangles
+      u32 cur_texpage = gpu_unai.GPU_GP1 & 0x37FF;
+      u32 new_texpage = cmd_word & 0x37FF;
       if (cur_texpage != new_texpage) {
-        gpu_unai.GPU_GP1 = (gpu_unai.GPU_GP1 & ~0x7FF) | new_texpage;
+        gpu_unai.GPU_GP1 = (gpu_unai.GPU_GP1 & ~0x37FF) | new_texpage;
         gpuSetTexture(gpu_unai.GPU_GP1);
       }
     } break;
@@ -584,13 +587,49 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, u32 cmd_word)
 #endif
 
 
+// The end of an unfinished strip comes again with the rest of it: a segment drawn twice would be
+// blended twice. gpu.strip_drawn: segments already drawn, and the strip begins here unless it was
+// moved to the start of gpu.cmd_buffer.
+static const le32_t *strip_at;
+
+static inline u32 stripDrawn(const le32_t *list)
+{
+  u32 drawn = list == strip_at || list == (le32_t *)gpu.cmd_buffer ? gpu.strip_drawn : 0;
+  gpu.strip_drawn = 0;
+  return drawn;
+}
+
+// Returns what has to come again: of a strip in cmd_buffer, which has to go on without an end, only
+// the last segment.
+static le32_t *stripWait(le32_t *list, le32_t *next, int step, u32 segments)
+{
+  le32_t *const buffer = (le32_t *)gpu.cmd_buffer;
+  if (segments > 1 && list >= buffer && list < buffer + CMD_BUFFER_LEN) {
+    le32_t *last = next - 1 - 2 * step;
+    if (step == 1)
+      last[0] = list[0];
+    else {
+      last++;
+      last[0] = u32_to_le32((le32_to_u32(last[0]) & 0xffffff) | (le32_to_u32(list[0]) & 0xff000000));
+    }
+    list = last;
+    segments = 1;
+  }
+  gpu.strip_drawn = segments;
+  strip_at = list;
+  return list;
+}
+
+// The PlayStation dithers lines of one colour as well.
+#define LineDithering (DitheringEnabled() && (ForcedDitheringEnabled() || (gpu_unai.GPU_GP1 & (1 << 9))))
+
 // Strip lower 3 bits of each color and determine if lighting should be used:
 static inline bool need_lighting(u32 rgb_raw)
 {
   return (rgb_raw & HTOLE32(0xF8F8F8)) != HTOLE32(0x808080);
 }
 
-static inline void textured_sprite(int &cpu_cycles_sum, int &cpu_cycles)
+static inline void textured_sprite(int &cpu_cycles_sum, int &cpu_cycles, u32 flip = 0)
 {
   u32 PRIM = le32_to_u32(gpu_unai.PacketBuffer.U4[0]) >> 24;
   gpuSetCLUT(le32_to_u32(gpu_unai.PacketBuffer.U4[2]) >> 16);
@@ -601,11 +640,16 @@ static inline void textured_sprite(int &cpu_cycles_sum, int &cpu_cycles)
   // the polygons that come here: the light must be that of the polygons.
   if ((le32_raw(gpu_unai.PacketBuffer.U4[0]) & HTOLE32(0xFFFFFF)) != HTOLE32(0x808080))
     driver_idx |= Lighting;
+  if (unlikely(flip))
+    driver_idx |= 3 << 5;  // the row is unpacked first
   PS driver = gpuSpriteDrivers[driver_idx];
   // designated initialisers are not available in C++ before GCC 4.7
   PtrUnion packet;
   packet.ptr = (void*)&gpu_unai.PacketBuffer;
-  gpuDrawS(packet, driver, &w, &h);
+  if (unlikely(flip))
+    gpuDrawSUnpacked(packet, driver, flip, &w, &h);
+  else
+    gpuDrawS(packet, driver, &w, &h);
   gput_sum(cpu_cycles_sum, cpu_cycles, gput_sprite(w, h));
 }
 
@@ -619,9 +663,9 @@ extern const unsigned char cmd_lengths[256];
 // command code. Parsed as a quad, such a buffer produced vertices from width and
 // height fields - on hardware this appeared as banners squished into the screen corner.
 // Field order mirrors enum TGlrState in glrender.cpp.
-static void glr_send(u32 cmd)
+static void glr_send(u32 cmd, u32 flip = 0)
 {
-  int st[13];
+  int st[14];
   st[0] = gpu_unai.DrawingOffset[0];
   st[1] = gpu_unai.DrawingOffset[1];
   st[2] = gpu_unai.DrawingArea[0];
@@ -637,6 +681,7 @@ static void glr_send(u32 cmd)
   st[10] = gpu_unai.TextureWindow[2];
   st[11] = gpu_unai.TextureWindow[3];
   st[12] = (gpu_unai.Masking ? 1 : 0) | (gpu_unai.PixelMSB ? 2 : 0);
+  st[13] = flip;
   glrPrim(cmd, (const unsigned *)&gpu_unai.PacketBuffer, st);
 }
 
@@ -1008,44 +1053,50 @@ next_packet:
       case 0x40:
       case 0x41:
       case 0x42:
-      case 0x43: {          // Monochrome line
+      case 0x43:
+      case 0x44:
+      case 0x45:
+      case 0x46:
+      case 0x47: {          // Monochrome line
         // Shift index right by one, as untextured prims don't use lighting
         u32 driver_idx = (Blending_Mode | gpu_unai.Masking | Blending | (gpu_unai.PixelMSB>>3)) >> 1;
         PSD driver = gpuPixelSpanDrivers[driver_idx];
-        gpuDrawLineF(packet, driver);
+        gpuDrawLineF(packet, driver, LineDithering);
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_line(0));
       } break;
 
       case 0x48 ... 0x4F: { // Monochrome line strip
-        u32 num_vertexes = 1;
-        le32_t *list_position = &list[2];
+        u32 num_vertexes = 2;
+        le32_t *list_position = &list[3];
+        const u32 drawn = stripDrawn(list);
 
         // Shift index right by one, as untextured prims don't use lighting
         u32 driver_idx = (Blending_Mode | gpu_unai.Masking | Blending | (gpu_unai.PixelMSB>>3)) >> 1;
         PSD driver = gpuPixelSpanDrivers[driver_idx];
-        gpuDrawLineF(packet, driver);
-        // Each segment of a strip goes to the GL rasterizer on its own: after the loop
-        // the buffer holds only the last one.
-        if (unai_glr)
-          glr_send(cmd);
         glr_sent = 1;
 
         while(1)
         {
-          gpu_unai.PacketBuffer.U4[1] = gpu_unai.PacketBuffer.U4[2];
-          gpu_unai.PacketBuffer.U4[2] = *list_position++;
-          gpuDrawLineF(packet, driver);
-          if (unai_glr)
-            glr_send(cmd);
-          gput_sum(cpu_cycles_sum, cpu_cycles, gput_line(0));
+          if (num_vertexes - 1 > drawn) {
+            gpuDrawLineF(packet, driver, LineDithering);
+            // Each segment of a strip goes to the GL rasterizer on its own: after the loop
+            // the buffer holds only the last one.
+            if (unai_glr)
+              glr_send(cmd);
+            gput_sum(cpu_cycles_sum, cpu_cycles, gput_line(0));
+          }
 
-          num_vertexes++;
           if(list_position >= list_end) {
+            list = stripWait(list, list_position, 1, num_vertexes - 1);
             cmd = -1;
             goto breakloop;
           }
           if((le32_raw(*list_position) & HTOLE32(0xf000f000)) == HTOLE32(0x50005000))
             break;
+
+          gpu_unai.PacketBuffer.U4[1] = gpu_unai.PacketBuffer.U4[2];
+          gpu_unai.PacketBuffer.U4[2] = *list_position++;
+          num_vertexes++;
         }
 
         len += (num_vertexes - 2);
@@ -1054,48 +1105,56 @@ next_packet:
       case 0x50:
       case 0x51:
       case 0x52:
-      case 0x53: {          // Gouraud-shaded line
+      case 0x53:
+      case 0x54:
+      case 0x55:
+      case 0x56:
+      case 0x57: {          // Gouraud-shaded line
         // Shift index right by one, as untextured prims don't use lighting
         u32 driver_idx = (Blending_Mode | gpu_unai.Masking | Blending | (gpu_unai.PixelMSB>>3)) >> 1;
         // Index MSB selects Gouraud-shaded PixelSpanDriver:
         driver_idx |= (1 << 5);
         PSD driver = gpuPixelSpanDrivers[driver_idx];
-        gpuDrawLineG(packet, driver);
+        gpuDrawLineG(packet, driver, LineDithering);
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_line(0));
       } break;
 
       case 0x58 ... 0x5F: { // Gouraud-shaded line strip
-        u32 num_vertexes = 1;
-        le32_t *list_position = &list[2];
+        u32 num_vertexes = 2;
+        le32_t *list_position = &list[4];
+        const u32 drawn = stripDrawn(list);
 
         // Shift index right by one, as untextured prims don't use lighting
         u32 driver_idx = (Blending_Mode | gpu_unai.Masking | Blending | (gpu_unai.PixelMSB>>3)) >> 1;
         // Index MSB selects Gouraud-shaded PixelSpanDriver:
         driver_idx |= (1 << 5);
         PSD driver = gpuPixelSpanDrivers[driver_idx];
-        gpuDrawLineG(packet, driver);
-        if (unai_glr)
-          glr_send(cmd);
         glr_sent = 1;
 
         while(1)
         {
+          if (num_vertexes - 1 > drawn) {
+            gpuDrawLineG(packet, driver, LineDithering);
+            if (unai_glr)
+              glr_send(cmd);
+            gput_sum(cpu_cycles_sum, cpu_cycles, gput_line(0));
+          }
+
+          const bool ends = list_position < list_end &&
+            (le32_raw(*list_position) & HTOLE32(0xf000f000)) == HTOLE32(0x50005000);
+          if (ends)
+            break;
+          if(list_position + 1 >= list_end) {
+            list = stripWait(list, list_position, 2, num_vertexes - 1);
+            cmd = -1;
+            goto breakloop;
+          }
+
           gpu_unai.PacketBuffer.U4[0] = gpu_unai.PacketBuffer.U4[2];
           gpu_unai.PacketBuffer.U4[1] = gpu_unai.PacketBuffer.U4[3];
           gpu_unai.PacketBuffer.U4[2] = *list_position++;
           gpu_unai.PacketBuffer.U4[3] = *list_position++;
-          gpuDrawLineG(packet, driver);
-          if (unai_glr)
-            glr_send(cmd);
-          gput_sum(cpu_cycles_sum, cpu_cycles, gput_line(0));
-
           num_vertexes++;
-          if(list_position >= list_end) {
-            cmd = -1;
-            goto breakloop;
-          }
-          if((le32_raw(*list_position) & HTOLE32(0xf000f000)) == HTOLE32(0x50005000))
-            break;
         }
 
         len += (num_vertexes - 2) * 2;
@@ -1115,7 +1174,7 @@ next_packet:
       case 0x65:
       case 0x66:
       case 0x67:            // Textured rectangle (variable size)
-        textured_sprite(cpu_cycles_sum, cpu_cycles);
+        textured_sprite(cpu_cycles_sum, cpu_cycles, spriteFlags());
         break;
 
       case 0x68:
@@ -1127,6 +1186,14 @@ next_packet:
         s32 w = 0, h = 0;
         gpuDrawT(packet, driver, &w, &h);
         gput_sum(cpu_cycles_sum, cpu_cycles, gput_sprite(1, 1));
+      } break;
+
+      case 0x6C:
+      case 0x6D:
+      case 0x6E:
+      case 0x6F: {          // Textured rectangle (1x1)
+        gpu_unai.PacketBuffer.U4[3] = u32_to_le32(0x00010001);
+        textured_sprite(cpu_cycles_sum, cpu_cycles, spriteFlags());
       } break;
 
       case 0x70:
@@ -1145,7 +1212,7 @@ next_packet:
       case 0x76:
       case 0x77: {          // Textured rectangle (8x8)
         gpu_unai.PacketBuffer.U4[3] = u32_to_le32(0x00080008);
-        textured_sprite(cpu_cycles_sum, cpu_cycles);
+        textured_sprite(cpu_cycles_sum, cpu_cycles, spriteFlags());
       } break;
 
       case 0x78:
@@ -1164,7 +1231,7 @@ next_packet:
       case 0x7E:
       case 0x7F: {          // Textured rectangle (16x16)
         gpu_unai.PacketBuffer.U4[3] = u32_to_le32(0x00100010);
-        textured_sprite(cpu_cycles_sum, cpu_cycles);
+        textured_sprite(cpu_cycles_sum, cpu_cycles, spriteFlags());
       } break;
 
 #ifdef TEST
@@ -1209,7 +1276,7 @@ next_packet:
     // page and CLUT are set by packet handlers, and at this point all state
     // is already current. Field order mirrors enum TGlrState in glrender.cpp.
     if (!glr_sent && glr)
-      glr_send(cmd);
+      glr_send(cmd, (cmd & 0xe4) == 0x64 ? gpu_unai.GPU_GP1 & 0x3000 : 0);
 #ifdef GPU_UNAI_PRIMSTATS
     // The rasterizer no longer sees the command code, so the area accumulated in
     // gpu_unai_primstats_cur is classified here. Lines are not accounted by

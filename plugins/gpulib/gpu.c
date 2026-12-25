@@ -69,8 +69,9 @@ static void sync_renderer_ecmds(struct psx_gpu *gpu)
 
 static void sync_ecmds_status_bits(struct psx_gpu *gpu)
 {
-  gpu->status &= ~0x1fff;
+  gpu->status &= ~(0x1fff | PSX_GPU_STATUS_TEXDIS);
   gpu->status |= gpu->ex_regs[1] & 0x7ff;
+  gpu->status |= ((gpu->ex_regs[1] >> 11) & gpu->regs[9] & 1) << 15;
   gpu->status |= (gpu->ex_regs[6] & 3) << 11;
 }
 
@@ -83,6 +84,7 @@ static noinline void do_cmd_reset(struct psx_gpu *gpu)
     sync_ecmds_status_bits(gpu);
   }
   gpu->cmd_len = 0;
+  gpu->strip_drawn = 0;
 
   if (unlikely(gpu->dma.h > 0))
     finish_vram_transfer(gpu, gpu->dma_start.is_read, 0);
@@ -293,16 +295,16 @@ static noinline void get_gpu_info(struct psx_gpu *gpu, uint32_t data)
     case 0x02:
     case 0x03:
     case 0x04:
-      gpu->gp0 = gpu->ex_regs[data & 7] & 0xfffff;
+      gpu->gp0 = (gpu->gp0 & 0xfff00000) | (gpu->ex_regs[data & 7] & 0xfffff);
       break;
     case 0x05:
-      gpu->gp0 = gpu->ex_regs[5] & 0x3fffff;
+      gpu->gp0 = (gpu->gp0 & 0xffc00000) | (gpu->ex_regs[5] & 0x3fffff);
       break;
     case 0x07:
       gpu->gp0 = 2;
       break;
     default:
-      // gpu->gp0 unchanged
+      gpu->gp0 = 0;
       break;
   }
 }
@@ -401,7 +403,7 @@ void GPUwriteStatus(uint32_t data)
   GPU_DIAG(g_gpulibWriteStatus++;)
 
   if (cmd < ARRAY_SIZE(gpu.regs)) {
-    if (cmd > 1 && cmd != 5 && gpu.regs[cmd] == data)
+    if (cmd > 2 && cmd != 5 && gpu.regs[cmd] == data)
       return;
     gpu.regs[cmd] = data;
   }
@@ -412,6 +414,10 @@ void GPUwriteStatus(uint32_t data)
       break;
     case 0x01:
       do_cmd_reset(&gpu);
+      fb_dirty = 0;
+      break;
+    case 0x02:
+      gpu.status &= ~PSX_GPU_STATUS_IRQ;
       fb_dirty = 0;
       break;
     case 0x03:
@@ -630,8 +636,12 @@ static int do_vram_io(struct psx_gpu *gpu, uint32_t *data, int count, int is_rea
       count = 0;
     }
   }
-  else
+  else {
+    // The PlayStation pads an odd number of pixels with the one that follows the last.
+    if (is_read && count > 0)
+      *sdata = *VRAM_MEM_XY(vram, (x + w) & 1023, (y - 1) & 511);
     finish_vram_transfer(gpu, is_read, 0);
+  }
   gpu->dma.y = y;
   gpu->dma.h = h;
   gpu->dma.offset = o;
@@ -723,7 +733,7 @@ int do_vram_copy_pre(struct psx_gpu *gpu, const uint32_t *params, int *cpu_cycle
   int intersect;
 
   *cpu_cycles = gput_copy(w, h);
-  if (sx == dx && sy == dy && !(gpu->ex_regs[6] & 0x8000))
+  if (sx == dx && sy == dy && !(gpu->ex_regs[6] & 1))
     return 0;
 
   intersect = check_screen_intersect(gpu, dx, dy, w, h);
@@ -743,7 +753,7 @@ int do_vram_copy(uint16_t *vram, const uint32_t *ex_regs, const uint32_t *params
   const uint32_t dy = (LE32TOH(params[2]) >> 16) & 0x1FF;
   uint32_t w =  ((LE32TOH(params[3]) - 1) & 0x3FF) + 1;
   uint32_t h = (((LE32TOH(params[3]) >> 16) - 1) & 0x1FF) + 1;
-  uint16_t msb = ex_regs[6] << 15;
+  uint32_t r6 = ex_regs[6] & 3;
   uint16_t lbuf[128];
   uint32_t x, y;
 
@@ -753,7 +763,7 @@ int do_vram_copy(uint16_t *vram, const uint32_t *ex_regs, const uint32_t *params
   if (gpu_unai_skip_read)
     gpu_unai_skip_read(sx, sy, w, h);
 
-  if (unlikely((sx < dx && dx < sx + w) || sx + w > 1024 || dx + w > 1024 || msb))
+  if (unlikely((sx < dx && dx < sx + w) || sx + w > 1024 || dx + w > 1024 || r6))
   {
     for (y = 0; y < h; y++)
     {
@@ -766,8 +776,7 @@ int do_vram_copy(uint16_t *vram, const uint32_t *ex_regs, const uint32_t *params
           w1 = ARRAY_SIZE(lbuf);
         for (x1 = 0; x1 < w1; x1++)
           lbuf[x1] = src[(sx + x + x1) & 0x3ff];
-        for (x1 = 0; x1 < w1; x1++)
-          dst[(dx + x + x1) & 0x3ff] = lbuf[x1] | msb;
+        do_vram_line(dst, dx + x, 0, lbuf, w1, 0, r6);
       }
     }
   }
@@ -979,8 +988,11 @@ static noinline int do_cmd_buffer(struct psx_gpu *gpu, uint32_t *data, int count
     case 0x00:
       if (cmd == 2)
         break;
-      if (cmd == 0x1f)
-        log_anomaly(gpu, "irq1?\n");
+      if (cmd == 0x1f && !(gpu->status & PSX_GPU_STATUS_IRQ)) {
+        gpu->status |= PSX_GPU_STATUS_IRQ;
+        if (gpu->gpu_state_change)
+          gpu->gpu_state_change(PGS_IRQ, 0);
+      }
       pos++;
       continue;
     }
@@ -1040,8 +1052,10 @@ void GPUwriteDataMem(uint32_t *mem, int count)
     flush_cmd_buffer(&gpu);
 
   left = do_cmd_buffer(&gpu, mem, count, &dummy, &dummy);
-  if (left)
+  if (left) {
+    gpu.strip_drawn = 0;
     log_anomaly(&gpu, "GPUwriteDataMem: discarded %d/%d words\n", left, count);
+  }
 
   sync_ecmds_status_bits(&gpu);
   GPU_DIAG(g_gpulibRenderTicks += (unsigned int)(ndrc_symbian_fastcount() - _rt0);)
@@ -1056,7 +1070,8 @@ void GPUwriteData(uint32_t data)
   // underestimated by half. Calls are not equal: ONE word comes here, thousands go there.
   GPU_DIAG(const unsigned int _rt0 = ndrc_symbian_fastcount();)
   gpu.cmd_buffer[gpu.cmd_len++] = HTOLE32(data);
-  if (gpu.cmd_len >= CMD_BUFFER_LEN) {
+  // the game may look for the interrupt at once
+  if (gpu.cmd_len >= CMD_BUFFER_LEN || unlikely((data >> 24) == 0x1f)) {
     flush_cmd_buffer(&gpu);
     sync_ecmds_status_bits(&gpu);
   }
@@ -1291,8 +1306,11 @@ void GPUreadDataMem(uint32_t *mem, int count)
     sync_ecmds_status_bits(&gpu);
   }
 
-  if (gpu.dma.h)
+  if (gpu.dma.h) {
     do_vram_io(&gpu, mem, count, 1);
+    if (!gpu.dma.h)
+      gpu.gp0 = LE32TOH(mem[count - 1]);
+  }
 }
 
 uint32_t GPUreadData(void)
@@ -1309,6 +1327,7 @@ uint32_t GPUreadData(void)
     ret = HTOLE32(ret);
     do_vram_io(&gpu, &ret, 1, 1);
     ret = LE32TOH(ret);
+    gpu.gp0 = ret;
   }
 
   log_io(&gpu, "gpu_read %08x\n", ret);
@@ -1325,6 +1344,17 @@ uint32_t GPUreadStatus(void)
   }
 
   ret = gpu.status;
+  if (unlikely(gpu.cmd_len > 0 || gpu.dma.h > 0)) {
+    // waiting for the rest of a command or of a picture
+    uint32_t cmd = gpu.cmd_len > 0 ? LE32TOH(gpu.cmd_buffer[0]) >> 24 : 0;
+    int shaded = (cmd >> 4) & 1;
+    ret &= ~PSX_GPU_STATUS_READY_CMD;
+    if (cmd - 0x20u < 0x40u)
+      ret &= ~PSX_GPU_STATUS_READY_DMA;
+    // the first triangle of a quad does not wait for the fourth corner
+    if ((cmd & 0xec) == 0x2c && gpu.cmd_len >= 7 + 2 * shaded)
+      ret = (ret & ~0x1ff) | ((LE32TOH(gpu.cmd_buffer[4 + shaded]) >> 16) & 0x1ff);
+  }
   GPU_DIAG(g_gpulibReadStatus++;)
   GPU_DIAG(g_gpulibStatusLast = ret;)
   log_io(&gpu, "gpu_read_status %08x\n", ret);

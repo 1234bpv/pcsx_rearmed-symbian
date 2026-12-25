@@ -117,6 +117,67 @@ void gpuDrawS(PtrUnion packet, const PS gpuSpriteDriver, s32 *w_out, s32 *h_out)
 		gpuSpriteDriver(Pixel, x1, (u8 *)gpu_unai.inn.TBA, gpu_unai.inn);
 }
 
+// What is particular to rectangles: bits 12 and 13 of GP0(E1h) mirror them left to right and upside
+// down, and one that starts at an odd texel repeats the last texel of every 64 bits read before.
+#define SPRITE_REPEAT 1
+static inline u32 spriteFlags()
+{
+	const u32 u0 = gpu_unai.PacketBuffer.U1[8], w = le16_to_u16(gpu_unai.PacketBuffer.U2[6]) & 0x3ff;
+	const u32 flip = gpu_unai.GPU_GP1 & 0x3000, block = 32 >> (gpu_unai.TEXT_MODE >> 5);
+	return flip | ((u0 & 1) && !(flip & 0x1000) && (u0 & (block - 1)) + w > block ? SPRITE_REPEAT : 0);
+}
+
+// Few rectangles need that, so every row is unpacked in the order it is drawn and goes to the driver
+// for 16 bits per pixel.
+void gpuDrawSUnpacked(PtrUnion packet, const PS gpuSpriteDriver, u32 flip, s32 *w_out, s32 *h_out)
+{
+	s32 x0 = GPU_EXPANDSIGN(le16_to_s16(packet.U2[2]) + gpu_unai.DrawingOffset[0]);
+	s32 y0 = GPU_EXPANDSIGN(le16_to_s16(packet.U2[3]) + gpu_unai.DrawingOffset[1]);
+	s32 x1 = Min2<s32>(x0 + (le16_to_u16(packet.U2[6]) & 0x3ff), gpu_unai.DrawingArea[2]);
+	s32 y1 = Min2<s32>(y0 + (le16_to_u16(packet.U2[7]) & 0x1ff), gpu_unai.DrawingArea[3]);
+	const s32 du = (flip & 0x1000) ? -1 : 1, dv = (flip & 0x2000) ? -1 : 1;
+	u32 u0 = packet.U1[8] | (du < 0), v0 = packet.U1[9];
+
+	const s32 left = gpu_unai.DrawingArea[0] - x0, top = gpu_unai.DrawingArea[1] - y0;
+	if (left > 0) { x0 += left; u0 += left * du; }
+	if (top > 0) { y0 += top; v0 += top * dv; }
+	const s32 w = x1 - x0;
+	if (w <= 0 || y1 <= y0) return;
+	*w_out = w;
+	*h_out = y1 - y0;
+	PRIMSTAT_SPAN(w * (y1 - y0));
+	if (unai_skip_page)
+		gpuSkipTexture(0, 0, 255, 255);
+	if (gpu_unai_sw_off) return;
+
+	le16_t row[256] __attribute__((aligned(32)));
+	const s32 texels = Min2<s32>(w, 256);
+	const u32 repeat = (flip & SPRITE_REPEAT) ? (32 >> (gpu_unai.TEXT_MODE >> 5)) - 1 : 0x100;
+	const u32 mask = gpu_unai.inn.mask_v00u, u_mask = mask & 0xff, v_mask = mask >> 24;
+	const le16_t *clut = gpu_unai.inn.CBA;
+	gpu_unai.inn.r8 = packet.U1[0];
+	gpu_unai.inn.g8 = packet.U1[1];
+	gpu_unai.inn.b8 = packet.U1[2];
+	gpu_unai.inn.mask_v00u = 0xff0000ff;
+	gpu_unai.inn.u = 0;
+	for (s32 y = y0; y < y1; y++, v0 += dv) {
+		if (unai_checker == 2 && ((y + unai_checker_phase) & 1)) continue;
+		const u8 *t = (const u8 *)gpu_unai.inn.TBA + (v0 & v_mask) * 2048;
+		u32 u = u0;
+		for (s32 i = 0; i < texels; i++, u += du) {
+			const u32 a = ((u & repeat) ? u : u - (repeat != 0x100)) & u_mask;
+			if (gpu_unai.TEXT_MODE == 1 << 5) row[i] = clut[(t[a >> 1] >> ((a & 1) << 2)) & 15];
+			else if (gpu_unai.TEXT_MODE == 2 << 5) row[i] = clut[t[a]];
+			else row[i] = ((const le16_t *)t)[a];
+		}
+		gpu_unai.inn.v = 0;
+		gpu_unai.inn.y0 = y;
+		gpu_unai.inn.y1 = y + 1;
+		gpuSpriteDriver(&gpu_unai.vram[FRAME_OFFSET(x0, y)], w, (u8 *)row, gpu_unai.inn);
+	}
+	gpu_unai.inn.mask_v00u = mask;
+}
+
 void gpuDrawT(PtrUnion packet, const PT gpuTileDriver, s32 *w_out, s32 *h_out)
 {
 	s32 x0, x1, y0, y1;

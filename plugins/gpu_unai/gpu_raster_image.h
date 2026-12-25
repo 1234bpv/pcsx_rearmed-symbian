@@ -154,27 +154,9 @@ void gpuMoveImage(PtrUnion packet)
 	}
 }
 
-void gpuClearImage(PtrUnion packet)
+static void gpuClearRect(s32 x0, s32 y0, s32 w0, s32 h0, u32 colour)
 {
-	s32   x0, y0, w0, h0;
-	x0 = le16_to_s16(packet.U2[2]);
-	y0 = le16_to_s16(packet.U2[3]);
-	w0 = le16_to_s16(packet.U2[4]) & 0x3ff;
-	h0 = le16_to_s16(packet.U2[5]) & 0x1ff;
-
-	x0 &= ~0xF;
-	w0 = ((w0 + 0xF) & ~0xF);
-
-	w0 += x0;
-	if (x0 < 0) x0 = 0;
-	if (w0 > FRAME_WIDTH) w0 = FRAME_WIDTH;
-	w0 -= x0;
-	if (w0 <= 0) return;
-	h0 += y0;
-	if (y0 < 0) y0 = 0;
-	if (h0 > FRAME_HEIGHT) h0 = FRAME_HEIGHT;
-	h0 -= y0;
-	if (h0 <= 0) return;
+	if (w0 <= 0 || h0 <= 0) return;
 
 	#ifdef ENABLE_GPU_LOG_SUPPORT
 		fprintf(stdout,"gpuClearImage(x0=%d,y0=%d,w0=%d,h0=%d)\n",x0,y0,w0,h0);
@@ -182,7 +164,7 @@ void gpuClearImage(PtrUnion packet)
 
 	{
 		le32_t* pixel = (le32_t*)gpu_unai.vram + ((FRAME_OFFSET(x0, y0))>>1);
-		u32 _rgb = GPU_RGB16(le32_to_u32(packet.U4[0]));
+		u32 _rgb = GPU_RGB16(colour);
 		le32_t rgb = u32_to_le32(_rgb | (_rgb << 16));
 		// Row checkerboard: the fill clears only this phase's rows, so the others keep the frame before.
 		// Not a clear of all of VRAM or more than a frame high (boot, mode changes): done once, its
@@ -215,6 +197,20 @@ void gpuClearImage(PtrUnion packet)
 			} while (--h0);
 		}
 	}
+}
+
+// What is beyond an edge of VRAM goes on at the opposite one.
+void gpuClearImage(PtrUnion packet)
+{
+	const u32 colour = le32_to_u32(packet.U4[0]);
+	const s32 x = le16_to_u16(packet.U2[2]) & 0x3f0, y = le16_to_u16(packet.U2[3]) & 0x1ff;
+	const s32 w = ((le16_to_u16(packet.U2[4]) & 0x3ff) + 0xF) & ~0xF, h = le16_to_u16(packet.U2[5]) & 0x1ff;
+	const s32 right = Min2(w, FRAME_WIDTH - x), top = Min2(h, FRAME_HEIGHT - y);
+
+	gpuClearRect(x, y, right, top, colour);
+	gpuClearRect(0, y, w - right, top, colour);
+	gpuClearRect(x, 0, right, h - top, colour);
+	gpuClearRect(0, 0, w - right, h - top, colour);
 }
 
 #endif /* __GPU_UNAI_GPU_RASTER_IMAGE_H__ */

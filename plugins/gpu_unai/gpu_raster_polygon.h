@@ -24,6 +24,29 @@
 //senquack - NOTE: GPU Unai poly routines have been rewritten/adapted
 // from DrHell routines to fix multiple issues. See README_senquack.txt
 
+// The edges of a triangle in 14.18: a row begins at the first pixel that is not left of the edge and ends
+// before the first one that is not left of the other edge, as on the PS1. A point of an edge |dy| rows high
+// is a multiple of 1 / |dy| away from a pixel, and up to 356 rows the error of edgeStep() with the margin of
+// edgeStart() is smaller, so the pixels are exact.
+#define EDGE_BITS 18
+static inline fixed edgeStart(s32 x) { return (s32)((u32)x << EDGE_BITS) + (1 << EDGE_BITS) - 256; }
+// From the edge to the centre of the first pixel of the row
+static inline fixed edgeDistance(s32 xa, fixed x)
+{
+	return (u32)(((xa + 1) << EDGE_BITS) + ~x) >> (EDGE_BITS - FIXED_BITS);
+}
+static inline fixed edgeStep(s32 dx, s32 dy)
+{
+	if (!dy)
+		return 0;
+#ifdef GPU_UNAI_USE_YDIV_TABLE
+	return (s32)(((s64)dx * s_yRecip[dy]) >> (GPU_YDIV_BITS - EDGE_BITS));
+#else
+	const s32 n = dx << EDGE_BITS;
+	return n / dy - (n % dy < 0);
+#endif
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // Shared poly vertex buffer, able to handle 3 or 4-pt polys of any type.
 ///////////////////////////////////////////////////////////////////////////////
@@ -473,6 +496,12 @@ static inline s32 smmul(s32 a, s32 b)
 	return r;
 }
 
+// edgeStep() with the reciprocal at hand
+static inline s32 edgeStepBy(s32 dx, s32 recip)
+{
+	return smmul(dx << (3 + EDGE_BITS), recip);
+}
+
 static inline s32 smmls(s32 a, s32 b, s32 c)
 {
 	s32 r;
@@ -517,8 +546,8 @@ static inline s32 polyDivArea(s32 n, s32 recip, int shift)
 template<bool TEX, bool GOURAUD>
 static inline void polyRowsLeft(const le32_t *a, const le32_t *b, s32 xa, s32 dx, s32 recip, s32 k, int step)
 {
-	s32 d = polyDivY(dx, recip);
-	polyRows.x3 = i2x(xa) + fixed_ONE - 1 + d * k;
+	s32 d = edgeStepBy(dx, recip);
+	polyRows.x3 = edgeStart(xa) + d * k;
 	polyRows.dx3 = d << step;
 	if (TEX) {
 		const u32 ta = le32_to_u32(a[1]), tb = le32_to_u32(b[1]);
@@ -545,8 +574,8 @@ static inline void polyRowsLeft(const le32_t *a, const le32_t *b, s32 xa, s32 dx
 
 static inline void polyRowsRight(s32 xa, s32 dx, s32 recip, s32 k, int step)
 {
-	const s32 d = polyDivY(dx, recip);
-	polyRows.x4 = i2x(xa) + fixed_ONE - 1 + d * k;
+	const s32 d = edgeStepBy(dx, recip);
+	polyRows.x4 = edgeStart(xa) + d * k;
 	polyRows.dx4 = d << step;
 }
 
@@ -860,43 +889,13 @@ void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 		for (int loop0 = 2; loop0; loop0--) {
 			if (loop0 == 2) {
 				ya = y0;  yb = y1;
-				x3 = x4 = i2x(x0);
+				x3 = x4 = edgeStart(x0);
 				if (dx < 0) {
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx3 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) * FloatInv(y2 - y0)) : 0;
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) * FloatInv(y1 - y0)) : 0;
-#else
-					dx3 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) / (float)(y2 - y0)) : 0;
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) / (float)(y1 - y0)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx3 = ((y2 - y0) != 0) ? xLoDivx((x2 - x0), (y2 - y0)) : 0;
-					dx4 = ((y1 - y0) != 0) ? xLoDivx((x1 - x0), (y1 - y0)) : 0;
-#else
-					dx3 = ((y2 - y0) != 0) ? GPU_DIV_Y((x2 - x0) << FIXED_BITS, (y2 - y0)) : 0;
-					dx4 = ((y1 - y0) != 0) ? GPU_DIV_Y((x1 - x0) << FIXED_BITS, (y1 - y0)) : 0;
-#endif
-#endif
+					dx3 = edgeStep(x2 - x0, y2 - y0);
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 				} else {
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx3 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) * FloatInv(y1 - y0)) : 0;
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) * FloatInv(y2 - y0)) : 0;
-#else
-					dx3 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) / (float)(y1 - y0)) : 0;
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) / (float)(y2 - y0)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx3 = ((y1 - y0) != 0) ? xLoDivx((x1 - x0), (y1 - y0)) : 0;
-					dx4 = ((y2 - y0) != 0) ? xLoDivx((x2 - x0), (y2 - y0)) : 0;
-#else
-					dx3 = ((y1 - y0) != 0) ? GPU_DIV_Y((x1 - x0) << FIXED_BITS, (y1 - y0)) : 0;
-					dx4 = ((y2 - y0) != 0) ? GPU_DIV_Y((x2 - x0) << FIXED_BITS, (y2 - y0)) : 0;
-#endif
-#endif
+					dx3 = edgeStep(x1 - x0, y1 - y0);
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 				}
 			} else {
 				//senquack - break out of final loop if nothing to be drawn (1st loop
@@ -906,37 +905,13 @@ void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 				ya = y1;  yb = y2;
 
 				if (dx < 0) {
-					x3 = i2x(x0) + (dx3 * (y1 - y0));
-					x4 = i2x(x1);
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) * FloatInv(y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) / (float)(y2 - y1)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? xLoDivx ((x2 - x1), (y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? GPU_DIV_Y((x2 - x1) << FIXED_BITS, (y2 - y1)) : 0;
-#endif
-#endif
+					x3 = edgeStart(x0) + (dx3 * (y1 - y0));
+					x4 = edgeStart(x1);
+					dx4 = edgeStep(x2 - x1, y2 - y1);
 				} else {
-					x3 = i2x(x1);
-					x4 = i2x(x0) + (dx4 * (y1 - y0));
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx3 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) * FloatInv(y2 - y1)) : 0;
-#else
-					dx3 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) / (float)(y2 - y1)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx3 = ((y2 - y1) != 0) ? xLoDivx ((x2 - x1), (y2 - y1)) : 0;
-#else
-					dx3 = ((y2 - y1) != 0) ? GPU_DIV_Y((x2 - x1) << FIXED_BITS, (y2 - y1)) : 0;
-#endif
-#endif
+					x3 = edgeStart(x1);
+					x4 = edgeStart(x0) + (dx4 * (y1 - y0));
+					dx3 = edgeStep(x2 - x1, y2 - y1);
 				}
 			}
 
@@ -977,7 +952,7 @@ void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 				}
 				if (unai_checker == 2 && ((ya + unai_checker_phase) & 1)) continue;
 
-				xa = FixedCeilToInt(x3);  xb = FixedCeilToInt(x4);
+				xa = x3 >> EDGE_BITS;  xb = x4 >> EDGE_BITS;
 				// 37 percent of the rows of a scene like this are empty; interpolating
 				// their gradients first and discarding them afterwards was pure loss.
 				// Clamping only narrows the span, so an empty one stays empty.
@@ -1092,52 +1067,52 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 		for (s32 loop0 = 2; loop0; loop0--) {
 			if (loop0 == 2) {
 				ya = y0;  yb = y1;
-				x3 = x4 = i2x(x0);
+				x3 = x4 = edgeStart(x0);
 				u3 = i2x(u0);  v3 = i2x(v0);
 				if (dx < 0) {
 #ifdef GPU_UNAI_USE_FLOATMATH
 #ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
 					if ((y2 - y0) != 0) {
 						float finv = FloatInv(y2 - y0);
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) * finv);
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						du3 = (fixed)(((u2 - u0) << FIXED_BITS) * finv);
 						dv3 = (fixed)(((v2 - v0) << FIXED_BITS) * finv);
 					} else {
 						dx3 = du3 = dv3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) * FloatInv(y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #else
 					if ((y2 - y0) != 0) {
 						float fdiv = y2 - y0;
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) / fdiv);
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						du3 = (fixed)(((u2 - u0) << FIXED_BITS) / fdiv);
 						dv3 = (fixed)(((v2 - v0) << FIXED_BITS) / fdiv);
 					} else {
 						dx3 = du3 = dv3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) / (float)(y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #endif
 #else  // Integer Division:
 #ifdef GPU_UNAI_USE_INT_DIV_MULTINV
 					if ((y2 - y0) != 0) {
 						int iF, iS;
 						xInv((y2 - y0), iF, iS);
-						dx3 = xInvMulx((x2 - x0), iF, iS);
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						du3 = xInvMulx((u2 - u0), iF, iS);
 						dv3 = xInvMulx((v2 - v0), iF, iS);
 					} else {
 						dx3 = du3 = dv3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? xLoDivx((x1 - x0), (y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #else
 					if ((y2 - y0) != 0) {
-						dx3 = GPU_DIV_Y((x2 - x0) << FIXED_BITS, (y2 - y0));
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						du3 = GPU_DIV_Y((u2 - u0) << FIXED_BITS, (y2 - y0));
 						dv3 = GPU_DIV_Y((v2 - v0) << FIXED_BITS, (y2 - y0));
 					} else {
 						dx3 = du3 = dv3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? GPU_DIV_Y((x1 - x0) << FIXED_BITS, (y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #endif
 #endif
 				} else {
@@ -1145,45 +1120,45 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 #ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
 					if ((y1 - y0) != 0) {
 						float finv = FloatInv(y1 - y0);
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) * finv);
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						du3 = (fixed)(((u1 - u0) << FIXED_BITS) * finv);
 						dv3 = (fixed)(((v1 - v0) << FIXED_BITS) * finv);
 					} else {
 						dx3 = du3 = dv3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) * FloatInv(y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #else
 					if ((y1 - y0) != 0) {
 						float fdiv = y1 - y0;
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) / fdiv);
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						du3 = (fixed)(((u1 - u0) << FIXED_BITS) / fdiv);
 						dv3 = (fixed)(((v1 - v0) << FIXED_BITS) / fdiv);
 					} else {
 						dx3 = du3 = dv3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) / (float)(y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #endif
 #else  // Integer Division:
 #ifdef GPU_UNAI_USE_INT_DIV_MULTINV
 					if ((y1 - y0) != 0) {
 						int iF, iS;
 						xInv((y1 - y0), iF, iS);
-						dx3 = xInvMulx((x1 - x0), iF, iS);
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						du3 = xInvMulx((u1 - u0), iF, iS);
 						dv3 = xInvMulx((v1 - v0), iF, iS);
 					} else {
 						dx3 = du3 = dv3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? xLoDivx((x2 - x0), (y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #else
 					if ((y1 - y0) != 0) {
-						dx3 = GPU_DIV_Y((x1 - x0) << FIXED_BITS, (y1 - y0));
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						du3 = GPU_DIV_Y((u1 - u0) << FIXED_BITS, (y1 - y0));
 						dv3 = GPU_DIV_Y((v1 - v0) << FIXED_BITS, (y1 - y0));
 					} else {
 						dx3 = du3 = dv3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? GPU_DIV_Y((x2 - x0) << FIXED_BITS, (y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #endif
 #endif
 				}
@@ -1195,8 +1170,8 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 				ya = y1;  yb = y2;
 
 				if (dx < 0) {
-					x3 = i2x(x0);
-					x4 = i2x(x1);
+					x3 = edgeStart(x0);
+					x4 = edgeStart(x1);
 					u3 = i2x(u0);
 					v3 = i2x(v0);
 					if ((y1 - y0) != 0) {
@@ -1204,29 +1179,17 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 						u3 += (du3 * (y1 - y0));
 						v3 += (dv3 * (y1 - y0));
 					}
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) * FloatInv(y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) / (float)(y2 - y1)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? xLoDivx((x2 - x1), (y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? GPU_DIV_Y((x2 - x1) << FIXED_BITS, (y2 - y1)) : 0;
-#endif
-#endif
+					dx4 = edgeStep(x2 - x1, y2 - y1);
 				} else {
-					x3 = i2x(x1);
-					x4 = i2x(x0) + (dx4 * (y1 - y0));
+					x3 = edgeStart(x1);
+					x4 = edgeStart(x0) + (dx4 * (y1 - y0));
 					u3 = i2x(u1);
 					v3 = i2x(v1);
 #ifdef GPU_UNAI_USE_FLOATMATH
 #ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
 					if ((y2 - y1) != 0) {
 						float finv = FloatInv(y2 - y1);
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) * finv);
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						du3 = (fixed)(((u2 - u1) << FIXED_BITS) * finv);
 						dv3 = (fixed)(((v2 - v1) << FIXED_BITS) * finv);
 					} else {
@@ -1235,7 +1198,7 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 #else
 					if ((y2 - y1) != 0) {
 						float fdiv = y2 - y1;
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) / fdiv);
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						du3 = (fixed)(((u2 - u1) << FIXED_BITS) / fdiv);
 						dv3 = (fixed)(((v2 - v1) << FIXED_BITS) / fdiv);
 					} else {
@@ -1247,7 +1210,7 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					if ((y2 - y1) != 0) {
 						int iF, iS;
 						xInv((y2 - y1), iF, iS);
-						dx3 = xInvMulx((x2 - x1), iF, iS);
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						du3 = xInvMulx((u2 - u1), iF, iS);
 						dv3 = xInvMulx((v2 - v1), iF, iS);
 					} else {
@@ -1255,7 +1218,7 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					}
 #else 
 					if ((y2 - y1) != 0) {
-						dx3 = GPU_DIV_Y((x2 - x1) << FIXED_BITS, (y2 - y1));
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						du3 = GPU_DIV_Y((u2 - u1) << FIXED_BITS, (y2 - y1));
 						dv3 = GPU_DIV_Y((v2 - v1) << FIXED_BITS, (y2 - y1));
 					} else {
@@ -1308,14 +1271,14 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 
 				u32 u4, v4;
 
-				xa = FixedCeilToInt(x3);  xb = FixedCeilToInt(x4);
+				xa = x3 >> EDGE_BITS;  xb = x4 >> EDGE_BITS;
 				// 37 percent of the rows of a scene like this are empty; interpolating
 				// their gradients first and discarding them afterwards was pure loss.
 				// Clamping only narrows the span, so an empty one stays empty.
 				if (xa >= xb) continue;
 				u4 = u3;  v4 = v3;
 
-				fixed itmp = i2x(xa) - x3;
+				fixed itmp = edgeDistance(xa, x3);
 				if (itmp != 0) {
 					u4 += (du4 * itmp) >> FIXED_BITS;
 					v4 += (dv4 * itmp) >> FIXED_BITS;
@@ -1440,7 +1403,7 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 			if (loop0 == 2) {
 				ya = y0;
 				yb = y1;
-				x3 = x4 = i2x(x0);
+				x3 = x4 = edgeStart(x0);
 				r3 = i2x(r0);
 				g3 = i2x(g0);
 				b3 = i2x(b0);
@@ -1449,49 +1412,49 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 #ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
 					if ((y2 - y0) != 0) {
 						float finv = FloatInv(y2 - y0);
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) * finv);
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						dr3 = (fixed)(((r2 - r0) << FIXED_BITS) * finv);
 						dg3 = (fixed)(((g2 - g0) << FIXED_BITS) * finv);
 						db3 = (fixed)(((b2 - b0) << FIXED_BITS) * finv);
 					} else {
 						dx3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) * FloatInv(y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #else
 					if ((y2 - y0) != 0) {
 						float fdiv = y2 - y0;
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) / fdiv);
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						dr3 = (fixed)(((r2 - r0) << FIXED_BITS) / fdiv);
 						dg3 = (fixed)(((g2 - g0) << FIXED_BITS) / fdiv);
 						db3 = (fixed)(((b2 - b0) << FIXED_BITS) / fdiv);
 					} else {
 						dx3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) / (float)(y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #endif
 #else  // Integer Division:
 #ifdef GPU_UNAI_USE_INT_DIV_MULTINV
 					if ((y2 - y0) != 0) {
 						int iF, iS;
 						xInv((y2 - y0), iF, iS);
-						dx3 = xInvMulx((x2 - x0), iF, iS);
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						dr3 = xInvMulx((r2 - r0), iF, iS);
 						dg3 = xInvMulx((g2 - g0), iF, iS);
 						db3 = xInvMulx((b2 - b0), iF, iS);
 					} else {
 						dx3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? xLoDivx((x1 - x0), (y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #else
 					if ((y2 - y0) != 0) {
-						dx3 = GPU_DIV_Y((x2 - x0) << FIXED_BITS, (y2 - y0));
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						dr3 = GPU_DIV_Y((r2 - r0) << FIXED_BITS, (y2 - y0));
 						dg3 = GPU_DIV_Y((g2 - g0) << FIXED_BITS, (y2 - y0));
 						db3 = GPU_DIV_Y((b2 - b0) << FIXED_BITS, (y2 - y0));
 					} else {
 						dx3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? GPU_DIV_Y((x1 - x0) << FIXED_BITS, (y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #endif
 #endif
 				} else {
@@ -1499,49 +1462,49 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 #ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
 					if ((y1 - y0) != 0) {
 						float finv = FloatInv(y1 - y0);
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) * finv);
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						dr3 = (fixed)(((r1 - r0) << FIXED_BITS) * finv);
 						dg3 = (fixed)(((g1 - g0) << FIXED_BITS) * finv);
 						db3 = (fixed)(((b1 - b0) << FIXED_BITS) * finv);
 					} else {
 						dx3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) * FloatInv(y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #else
 					if ((y1 - y0) != 0) {
 						float fdiv = y1 - y0;
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) / fdiv);
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						dr3 = (fixed)(((r1 - r0) << FIXED_BITS) / fdiv);
 						dg3 = (fixed)(((g1 - g0) << FIXED_BITS) / fdiv);
 						db3 = (fixed)(((b1 - b0) << FIXED_BITS) / fdiv);
 					} else {
 						dx3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) / (float)(y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #endif
 #else  // Integer Division:
 #ifdef GPU_UNAI_USE_INT_DIV_MULTINV
 					if ((y1 - y0) != 0) {
 						int iF, iS;
 						xInv((y1 - y0), iF, iS);
-						dx3 = xInvMulx((x1 - x0), iF, iS);
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						dr3 = xInvMulx((r1 - r0), iF, iS);
 						dg3 = xInvMulx((g1 - g0), iF, iS);
 						db3 = xInvMulx((b1 - b0), iF, iS);
 					} else {
 						dx3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? xLoDivx((x2 - x0), (y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #else
 					if ((y1 - y0) != 0) {
-						dx3 = GPU_DIV_Y((x1 - x0) << FIXED_BITS, (y1 - y0));
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						dr3 = GPU_DIV_Y((r1 - r0) << FIXED_BITS, (y1 - y0));
 						dg3 = GPU_DIV_Y((g1 - g0) << FIXED_BITS, (y1 - y0));
 						db3 = GPU_DIV_Y((b1 - b0) << FIXED_BITS, (y1 - y0));
 					} else {
 						dx3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? GPU_DIV_Y((x2 - x0) << FIXED_BITS, (y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #endif
 #endif
 				}
@@ -1553,7 +1516,7 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 				ya = y1;  yb = y2;
 
 				if (dx < 0) {
-					x3 = i2x(x0);  x4 = i2x(x1);
+					x3 = edgeStart(x0);  x4 = edgeStart(x1);
 					r3 = i2x(r0);  g3 = i2x(g0);  b3 = i2x(b0);
 
 					if ((y1 - y0) != 0) {
@@ -1563,22 +1526,10 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 						b3 += (db3 * (y1 - y0));
 					}
 
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) * FloatInv(y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) / (float)(y2 - y1)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? xLoDivx((x2 - x1), (y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? GPU_DIV_Y((x2 - x1) << FIXED_BITS, (y2 - y1)) : 0;
-#endif
-#endif
+					dx4 = edgeStep(x2 - x1, y2 - y1);
 				} else {
-					x3 = i2x(x1);
-					x4 = i2x(x0) + (dx4 * (y1 - y0));
+					x3 = edgeStart(x1);
+					x4 = edgeStart(x0) + (dx4 * (y1 - y0));
 
 					r3 = i2x(r1);  g3 = i2x(g1);  b3 = i2x(b1);
 
@@ -1586,7 +1537,7 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 #ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
 					if ((y2 - y1) != 0) {
 						float finv = FloatInv(y2 - y1);
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) * finv);
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						dr3 = (fixed)(((r2 - r1) << FIXED_BITS) * finv);
 						dg3 = (fixed)(((g2 - g1) << FIXED_BITS) * finv);
 						db3 = (fixed)(((b2 - b1) << FIXED_BITS) * finv);
@@ -1596,7 +1547,7 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 #else
 					if ((y2 - y1) != 0) {
 						float fdiv = y2 - y1;
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) / fdiv);
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						dr3 = (fixed)(((r2 - r1) << FIXED_BITS) / fdiv);
 						dg3 = (fixed)(((g2 - g1) << FIXED_BITS) / fdiv);
 						db3 = (fixed)(((b2 - b1) << FIXED_BITS) / fdiv);
@@ -1609,7 +1560,7 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 					if ((y2 - y1) != 0) {
 						int iF, iS;
 						xInv((y2 - y1), iF, iS);
-						dx3 = xInvMulx((x2 - x1), iF, iS);
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						dr3 = xInvMulx((r2 - r1), iF, iS);
 						dg3 = xInvMulx((g2 - g1), iF, iS);
 						db3 = xInvMulx((b2 - b1), iF, iS);
@@ -1618,7 +1569,7 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 					}
 #else
 					if ((y2 - y1) != 0) {
-						dx3 = GPU_DIV_Y((x2 - x1) << FIXED_BITS, (y2 - y1));
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						dr3 = GPU_DIV_Y((r2 - r1) << FIXED_BITS, (y2 - y1));
 						dg3 = GPU_DIV_Y((g2 - g1) << FIXED_BITS, (y2 - y1));
 						db3 = GPU_DIV_Y((b2 - b1) << FIXED_BITS, (y2 - y1));
@@ -1673,12 +1624,12 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 
 				u32 r4, g4, b4;
 
-				xa = FixedCeilToInt(x3);
-				xb = FixedCeilToInt(x4);
+				xa = x3 >> EDGE_BITS;
+				xb = x4 >> EDGE_BITS;
 				if (xa >= xb) continue;
 				r4 = r3;  g4 = g3;  b4 = b3;
 
-				fixed itmp = i2x(xa) - x3;
+				fixed itmp = edgeDistance(xa, x3);
 				if (itmp != 0) {
 					r4 += (dr4 * itmp) >> FIXED_BITS;
 					g4 += (dg4 * itmp) >> FIXED_BITS;
@@ -1828,7 +1779,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 		for (s32 loop0 = 2; loop0; loop0--) {
 			if (loop0 == 2) {
 				ya = y0;  yb = y1;
-				x3 = x4 = i2x(x0);
+				x3 = x4 = edgeStart(x0);
 				u3 = i2x(u0);  v3 = i2x(v0);
 				r3 = i2x(r0);  g3 = i2x(g0);  b3 = i2x(b0);
 				if (dx < 0) {
@@ -1836,7 +1787,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 #ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
 					if ((y2 - y0) != 0) {
 						float finv = FloatInv(y2 - y0);
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) * finv);
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						du3 = (fixed)(((u2 - u0) << FIXED_BITS) * finv);
 						dv3 = (fixed)(((v2 - v0) << FIXED_BITS) * finv);
 						dr3 = (fixed)(((r2 - r0) << FIXED_BITS) * finv);
@@ -1845,11 +1796,11 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					} else {
 						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) * FloatInv(y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #else
 					if ((y2 - y0) != 0) {
 						float fdiv = y2 - y0;
-						dx3 = (fixed)(((x2 - x0) << FIXED_BITS) / fdiv);
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						du3 = (fixed)(((u2 - u0) << FIXED_BITS) / fdiv);
 						dv3 = (fixed)(((v2 - v0) << FIXED_BITS) / fdiv);
 						dr3 = (fixed)(((r2 - r0) << FIXED_BITS) / fdiv);
@@ -1858,14 +1809,14 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					} else {
 						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? (fixed)(((x1 - x0) << FIXED_BITS) / (float)(y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #endif
 #else  // Integer Division:
 #ifdef GPU_UNAI_USE_INT_DIV_MULTINV
 					if ((y2 - y0) != 0) {
 						int iF, iS;
 						xInv((y2 - y0), iF, iS);
-						dx3 = xInvMulx((x2 - x0), iF, iS);
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						du3 = xInvMulx((u2 - u0), iF, iS);
 						dv3 = xInvMulx((v2 - v0), iF, iS);
 						dr3 = xInvMulx((r2 - r0), iF, iS);
@@ -1874,10 +1825,10 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					} else {
 						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? xLoDivx((x1 - x0), (y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #else
 					if ((y2 - y0) != 0) {
-						dx3 = GPU_DIV_Y((x2 - x0) << FIXED_BITS, (y2 - y0));
+						dx3 = edgeStep(x2 - x0, y2 - y0);
 						du3 = GPU_DIV_Y((u2 - u0) << FIXED_BITS, (y2 - y0));
 						dv3 = GPU_DIV_Y((v2 - v0) << FIXED_BITS, (y2 - y0));
 						dr3 = GPU_DIV_Y((r2 - r0) << FIXED_BITS, (y2 - y0));
@@ -1886,7 +1837,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					} else {
 						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y1 - y0) != 0) ? GPU_DIV_Y((x1 - x0) << FIXED_BITS, (y1 - y0)) : 0;
+					dx4 = edgeStep(x1 - x0, y1 - y0);
 #endif
 #endif
 				} else {
@@ -1894,7 +1845,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 #ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
 					if ((y1 - y0) != 0) {
 						float finv = FloatInv(y1 - y0);
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) * finv);
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						du3 = (fixed)(((u1 - u0) << FIXED_BITS) * finv);
 						dv3 = (fixed)(((v1 - v0) << FIXED_BITS) * finv);
 						dr3 = (fixed)(((r1 - r0) << FIXED_BITS) * finv);
@@ -1903,11 +1854,11 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					} else {
 						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) * FloatInv(y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #else
 					if ((y1 - y0) != 0) {
 						float fdiv = y1 - y0;
-						dx3 = (fixed)(((x1 - x0) << FIXED_BITS) / fdiv);
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						du3 = (fixed)(((u1 - u0) << FIXED_BITS) / fdiv);
 						dv3 = (fixed)(((v1 - v0) << FIXED_BITS) / fdiv);
 						dr3 = (fixed)(((r1 - r0) << FIXED_BITS) / fdiv);
@@ -1916,14 +1867,14 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					} else {
 						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? (fixed)(((x2 - x0) << FIXED_BITS) / float(y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #endif
 #else  // Integer Division:
 #ifdef GPU_UNAI_USE_INT_DIV_MULTINV
 					if ((y1 - y0) != 0) {
 						int iF, iS;
 						xInv((y1 - y0), iF, iS);
-						dx3 = xInvMulx((x1 - x0), iF, iS);
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						du3 = xInvMulx((u1 - u0), iF, iS);
 						dv3 = xInvMulx((v1 - v0), iF, iS);
 						dr3 = xInvMulx((r1 - r0), iF, iS);
@@ -1932,10 +1883,10 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					} else {
 						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? xLoDivx((x2 - x0), (y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #else
 					if ((y1 - y0) != 0) {
-						dx3 = GPU_DIV_Y((x1 - x0) << FIXED_BITS, (y1 - y0));
+						dx3 = edgeStep(x1 - x0, y1 - y0);
 						du3 = GPU_DIV_Y((u1 - u0) << FIXED_BITS, (y1 - y0));
 						dv3 = GPU_DIV_Y((v1 - v0) << FIXED_BITS, (y1 - y0));
 						dr3 = GPU_DIV_Y((r1 - r0) << FIXED_BITS, (y1 - y0));
@@ -1944,7 +1895,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					} else {
 						dx3 = du3 = dv3 = dr3 = dg3 = db3 = 0;
 					}
-					dx4 = ((y2 - y0) != 0) ? GPU_DIV_Y((x2 - x0) << FIXED_BITS, (y2 - y0)) : 0;
+					dx4 = edgeStep(x2 - x0, y2 - y0);
 #endif
 #endif
 				}
@@ -1956,7 +1907,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 				ya = y1;  yb = y2;
 
 				if (dx < 0) {
-					x3 = i2x(x0);  x4 = i2x(x1);
+					x3 = edgeStart(x0);  x4 = edgeStart(x1);
 					u3 = i2x(u0);  v3 = i2x(v0);
 					r3 = i2x(r0);  g3 = i2x(g0);  b3 = i2x(b0);
 
@@ -1969,22 +1920,10 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 						b3 += (db3 * (y1 - y0));
 					}
 
-#ifdef GPU_UNAI_USE_FLOATMATH
-#ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) * FloatInv(y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? (fixed)(((x2 - x1) << FIXED_BITS) / (float)(y2 - y1)) : 0;
-#endif
-#else  // Integer Division:
-#ifdef GPU_UNAI_USE_INT_DIV_MULTINV
-					dx4 = ((y2 - y1) != 0) ? xLoDivx((x2 - x1), (y2 - y1)) : 0;
-#else
-					dx4 = ((y2 - y1) != 0) ? GPU_DIV_Y((x2 - x1) << FIXED_BITS, (y2 - y1)) : 0;
-#endif
-#endif
+					dx4 = edgeStep(x2 - x1, y2 - y1);
 				} else {
-					x3 = i2x(x1);
-					x4 = i2x(x0) + (dx4 * (y1 - y0));
+					x3 = edgeStart(x1);
+					x4 = edgeStart(x0) + (dx4 * (y1 - y0));
 
 					u3 = i2x(u1);  v3 = i2x(v1);
 					r3 = i2x(r1);  g3 = i2x(g1);  b3 = i2x(b1);
@@ -1992,7 +1931,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 #ifdef GPU_UNAI_USE_FLOAT_DIV_MULTINV
 					if ((y2 - y1) != 0) {
 						float finv = FloatInv(y2 - y1);
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) * finv);
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						du3 = (fixed)(((u2 - u1) << FIXED_BITS) * finv);
 						dv3 = (fixed)(((v2 - v1) << FIXED_BITS) * finv);
 						dr3 = (fixed)(((r2 - r1) << FIXED_BITS) * finv);
@@ -2004,7 +1943,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 #else
 					if ((y2 - y1) != 0) {
 						float fdiv = y2 - y1;
-						dx3 = (fixed)(((x2 - x1) << FIXED_BITS) / fdiv);
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						du3 = (fixed)(((u2 - u1) << FIXED_BITS) / fdiv);
 						dv3 = (fixed)(((v2 - v1) << FIXED_BITS) / fdiv);
 						dr3 = (fixed)(((r2 - r1) << FIXED_BITS) / fdiv);
@@ -2019,7 +1958,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					if ((y2 - y1) != 0) {
 						int iF, iS;
 						xInv((y2 - y1), iF, iS);
-						dx3 = xInvMulx((x2 - x1), iF, iS);
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						du3 = xInvMulx((u2 - u1), iF, iS);
 						dv3 = xInvMulx((v2 - v1), iF, iS);
 						dr3 = xInvMulx((r2 - r1), iF, iS);
@@ -2030,7 +1969,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 					}
 #else
 					if ((y2 - y1) != 0) {
-						dx3 = GPU_DIV_Y((x2 - x1) << FIXED_BITS, (y2 - y1));
+						dx3 = edgeStep(x2 - x1, y2 - y1);
 						du3 = GPU_DIV_Y((u2 - u1) << FIXED_BITS, (y2 - y1));
 						dv3 = GPU_DIV_Y((v2 - v1) << FIXED_BITS, (y2 - y1));
 						dr3 = GPU_DIV_Y((r2 - r1) << FIXED_BITS, (y2 - y1));
@@ -2091,13 +2030,13 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 				u32 u4, v4;
 				u32 r4, g4, b4;
 
-				xa = FixedCeilToInt(x3);
-				xb = FixedCeilToInt(x4);
+				xa = x3 >> EDGE_BITS;
+				xb = x4 >> EDGE_BITS;
 				if (xa >= xb) continue;
 				u4 = u3;  v4 = v3;
 				r4 = r3;  g4 = g3;  b4 = b3;
 
-				fixed itmp = i2x(xa) - x3;
+				fixed itmp = edgeDistance(xa, x3);
 				if (itmp != 0) {
 					u4 += (du4 * itmp) >> FIXED_BITS;
 					v4 += (dv4 * itmp) >> FIXED_BITS;

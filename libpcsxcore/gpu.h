@@ -57,8 +57,10 @@ enum psx_gpu_state {
   PGS_VRAM_TRANSFER_START,
   PGS_VRAM_TRANSFER_END,
   PGS_PRIMITIVE_START, // for non-dma only
+  PGS_IRQ,
 };
 
 void gpu_state_change(int what, int cycles);
+void gpu_state_change_irq(int what, int cycles);
 
 #endif /* __GPU_H__ */

@@ -31,5 +31,16 @@ void gpu_state_change(int what, int cycles)
 		// Scaling after the gpulib buffering limit, not before it
 		psxRegs.gpuIdleAfter = psxRegs.cycle + gpu_scale_cycles(cycles - 1);
 		break;
+	case PGS_IRQ:
+		psxHu32ref(0x1070) |= SWAP32(2);
+		set_event(PSXINT_NEWDRC_CHECK, 1);
+		break;
 	}
+}
+
+// for a host that leaves the time of single primitives out
+void gpu_state_change_irq(int what, int cycles)
+{
+	if (what == PGS_IRQ)
+		gpu_state_change(what, cycles);
 }

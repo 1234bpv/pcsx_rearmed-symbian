@@ -52,7 +52,11 @@ extern "C" {
 #define PSX_GPU_STATUS_RGB24		BIT(21)
 #define PSX_GPU_STATUS_INTERLACE	BIT(22)
 #define PSX_GPU_STATUS_BLANKING		BIT(23)
+#define PSX_GPU_STATUS_TEXDIS		BIT(15)
+#define PSX_GPU_STATUS_IRQ			BIT(24)
+#define PSX_GPU_STATUS_READY_CMD	BIT(26)
 #define PSX_GPU_STATUS_IMG			BIT(27)
+#define PSX_GPU_STATUS_READY_DMA	BIT(28)
 #define PSX_GPU_STATUS_DMA(x)		((x) << 29)
 #define PSX_GPU_STATUS_DMA_MASK		(BIT(29) | BIT(30))
 
@@ -144,6 +148,7 @@ struct psx_gpu {
   void *(*mmap)(unsigned int size);
   void  (*munmap)(void *ptr, unsigned int size);
   void  (*gpu_state_change)(int what, int cycles); // psx_gpu_state
+  uint32_t strip_drawn;             // segments of the unfinished line strip in cmd_buffer, see gpu_unai
 };
 
 extern struct psx_gpu gpu;
@@ -188,13 +193,19 @@ void cpy_mask(uint16_t *dst, const uint16_t *src, int l, uint32_t r6);
 static inline void do_vram_line(uint16_t *vram_, int x, int y,
     uint16_t *mem, int l, int is_read, uint32_t r6)
 {
-  uint16_t *vram = VRAM_MEM_XY(vram_, x, y);
-  if (unlikely(is_read))
-    memcpy(mem, vram, l * 2);
-  else if (unlikely(r6))
-    cpy_mask(vram, mem, l, r6);
-  else
-    memcpy(vram, mem, l * 2);
+  // what is beyond the right edge goes on at the left one
+  for (x &= 1023; l > 0; x = 0) {
+    uint16_t *vram = VRAM_MEM_XY(vram_, x, y);
+    int n = l < 1024 - x ? l : 1024 - x;
+    if (unlikely(is_read))
+      memcpy(mem, vram, n * 2);
+    else if (unlikely(r6))
+      cpy_mask(vram, mem, n, r6);
+    else
+      memcpy(vram, mem, n * 2);
+    mem += n;
+    l -= n;
+  }
 }
 
 /* listing these here for correct linkage if rasterizer uses c++ */

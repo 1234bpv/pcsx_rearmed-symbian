@@ -143,11 +143,12 @@ void psxHwWriteGpuSR(u32 value)
 u32 psxHwReadGpuSR(void)
 {
 	u32 v, c = psxRegs.cycle;
+	u32 sr = GPU_readStatus();
 
 	// meh2, syncing for img bit, might want to avoid it..
-	gpuSyncPluginSR();
-	v = SWAP32(HW_GPU_STATUS);
-	v |= ((s32)(psxRegs.gpuIdleAfter - c) >> 31) & PSXGPU_nBUSY;
+	v = (SWAP32(HW_GPU_STATUS) & PSXGPU_TIMING_BITS) | (sr & ~PSXGPU_TIMING_BITS);
+	HW_GPU_STATUS = SWAP32(v);
+	v |= ((s32)(psxRegs.gpuIdleAfter - c) >> 31) & sr & PSXGPU_nBUSY;
 
 	// XXX: because of large timeslices can't use hSyncCount, using rough
 	// approximization instead. Perhaps better use hcounter code here or something.

@@ -526,7 +526,10 @@ static void SpriteMaybeAsm(le16_t *pPixel, u32 count, const u8 *pTxt_base,
 #if 1
   s32 lines = inn.y1 - inn.y0;
   u32 u1m = inn.u + count - 1, v1m = inn.v + lines - 1;
-  if (u1m == (u1m & (inn.mask_v00u & 0xff)) && v1m == (v1m & (inn.mask_v00u >> 24))) {
+  // The assembler takes masks of 2^n-1 only, a texture window can have others.
+  const u32 um = inn.mask_v00u & 0xff, vm = inn.mask_v00u >> 24;
+  const bool plain = !((um & (um + 1)) | (vm & (vm + 1)));
+  if (plain && u1m == (u1m & um) && v1m == (v1m & vm)) {
     const u8 *pTxt = pTxt_base + inn.v * 2048;
     switch (CF) {
     case 0x20: sprite_driver_4bpp_asm (pPixel, pTxt + inn.u / 2, count, &inn); return;
@@ -534,7 +537,7 @@ static void SpriteMaybeAsm(le16_t *pPixel, u32 count, const u8 *pTxt_base,
     case 0x60: sprite_driver_16bpp_asm(pPixel, pTxt + inn.u * 2, count, &inn); return;
     }
   }
-  if (v1m == (v1m & (inn.mask_v00u >> 24))) {
+  if (plain && v1m == (v1m & vm)) {
     const u8 *pTxt = pTxt_base + inn.v * 2048;
     switch (CF) {
     case 0x20: sprite_driver_4bpp_l0_std_asm(pPixel, pTxt, count, &inn); return;

@@ -536,15 +536,11 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, u32 cmd_word)
     case 2: {
       // GP0(E2h) - Texture Window setting
       if (cmd_word != gpu_unai.TextureWindowCur) {
-        static const u8 TextureMask[32] = {
-          255, 7, 15, 7, 31, 7, 15, 7, 63, 7, 15, 7, 31, 7, 15, 7,
-          127, 7, 15, 7, 31, 7, 15, 7, 63, 7, 15, 7, 31, 7, 15, 7
-        };
         gpu_unai.TextureWindowCur = cmd_word;
         gpu_unai.TextureWindow[0] = ((cmd_word >> 10) & 0x1F) << 3;
         gpu_unai.TextureWindow[1] = ((cmd_word >> 15) & 0x1F) << 3;
-        gpu_unai.TextureWindow[2] = TextureMask[(cmd_word >> 0) & 0x1F];
-        gpu_unai.TextureWindow[3] = TextureMask[(cmd_word >> 5) & 0x1F];
+        gpu_unai.TextureWindow[2] = ~((cmd_word & 0x1F) << 3);
+        gpu_unai.TextureWindow[3] = ~(((cmd_word >> 5) & 0x1F) << 3);
         gpu_unai.TextureWindow[0] &= ~gpu_unai.TextureWindow[2];
         gpu_unai.TextureWindow[1] &= ~gpu_unai.TextureWindow[3];
 
@@ -678,8 +674,9 @@ static void glr_send(u32 cmd, u32 flip = 0)
   st[9] = (int)((gpu_unai.inn.CBA - gpu_unai.vram) >> 4);
   // TBA already contains texture window origin (gpuSetTexture), and window masks
   // are embedded by the rasterizer into the unpacked page itself.
-  st[10] = gpu_unai.TextureWindow[2];
-  st[11] = gpu_unai.TextureWindow[3];
+  // They have to be 2^n-1 there: only the low run of ones is given.
+  st[10] = gpu_unai.TextureWindow[2] & ~(gpu_unai.TextureWindow[2] + 1);
+  st[11] = gpu_unai.TextureWindow[3] & ~(gpu_unai.TextureWindow[3] + 1);
   st[12] = (gpu_unai.Masking ? 1 : 0) | (gpu_unai.PixelMSB ? 2 : 0);
   st[13] = flip;
   glrPrim(cmd, (const unsigned *)&gpu_unai.PacketBuffer, st);

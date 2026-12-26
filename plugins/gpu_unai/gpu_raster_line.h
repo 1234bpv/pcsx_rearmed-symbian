@@ -39,6 +39,10 @@ static void gpuDrawLine(int x0, int y0, u32 c0, int x1, int y1, u32 c1, bool gou
 	const PSD gpuPixelSpanDriver, bool dither)
 {
 	if (gpu_unai_sw_off) return;
+	// The offset is in already: the leftmost and the topmost point wrap at 11 bits, as in polyUseTriangle().
+	const int left = Min2(x0, x1), top = Min2(y0, y1);
+	const int wx = GPU_EXPANDSIGN(left) - left, wy = GPU_EXPANDSIGN(top) - top;
+	x0 += wx; x1 += wx; y0 += wy; y1 += wy;
 	int dx = x1 - x0, dy = y1 - y0;
 	const int k = Max2(dx < 0 ? -dx : dx, dy < 0 ? -dy : dy);
 	if (dx >= CHKMAX_X || dx <= -CHKMAX_X || dy >= CHKMAX_Y || dy <= -CHKMAX_Y)

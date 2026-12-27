@@ -100,6 +100,7 @@ void poly_utx_g_rows_st1_asm(void *rows);
 void poly_utx_g_rows_st2_asm(void *rows);
 void poly_utx_g_rows_st3_asm(void *rows);
 void *poly_run_asm(void *run, void *packet);
+void *glr_run_asm(void *run, void *packet);
 u32 *gpu_next_packet_asm(void *chain);
 void poly_triangle_asm(void *rows, const void *v0, u32 stride);
 void poly_triangle_t_asm(void *rows, const void *v0, u32 stride);

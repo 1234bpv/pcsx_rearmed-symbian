@@ -359,6 +359,9 @@ extern "C" void gpu_unai_set_config(int pixel_skip, int ilace_force,
 extern "C" {
   void glrSetVram(const void *vram) __attribute__((weak));
   void glrInvalidate(void) __attribute__((weak));
+  void glrFastSync(void) __attribute__((weak));
+  int glrFastPage(const int *state, int use) __attribute__((weak));
+  int glr_page(u32 page);
   void glrInvalidateRect(int x, int y, int w, int h) __attribute__((weak));
   void glrPrim(unsigned cmd, const unsigned *packet, const int *state)
     __attribute__((weak));
@@ -368,6 +371,9 @@ extern "C" {
 // call into the frontend cost a cache miss.
 static int unai_glr;
 extern "C" void gpu_unai_set_glr(int on) { unai_glr = on; }
+
+// The run of triangles that the GL rasteriser has open for glr_run_asm(), see TGlrFast in glrender.cpp.
+extern "C" { u32 glrFast[32 + 32 * 20] __attribute__((aligned(32))); }
 
 // Switch for disabling the software pass. The frontend sets it to 1 alongside the
 // "swoff" argument: the scene is then rendered only by MBX. VRAM after this contains only what
@@ -659,9 +665,8 @@ extern const unsigned char cmd_lengths[256];
 // command code. Parsed as a quad, such a buffer produced vertices from width and
 // height fields - on hardware this appeared as banners squished into the screen corner.
 // Field order mirrors enum TGlrState in glrender.cpp.
-static void glr_send(u32 cmd, u32 flip = 0)
+static inline void glr_state(int *st, u32 flip)
 {
-  int st[14];
   st[0] = gpu_unai.DrawingOffset[0];
   st[1] = gpu_unai.DrawingOffset[1];
   st[2] = gpu_unai.DrawingArea[0];
@@ -679,7 +684,23 @@ static void glr_send(u32 cmd, u32 flip = 0)
   st[11] = gpu_unai.TextureWindow[3] & ~(gpu_unai.TextureWindow[3] + 1);
   st[12] = (gpu_unai.Masking ? 1 : 0) | (gpu_unai.PixelMSB ? 2 : 0);
   st[13] = flip;
+  st[14] = gpu_unai.GPU_GP1 & 0x1FF;
+}
+
+static void glr_send(u32 cmd, u32 flip = 0)
+{
+  int st[15];
+  glr_state(st, flip);
   glrPrim(cmd, (const unsigned *)&gpu_unai.PacketBuffer, st);
+}
+
+// A polygon with another page for glr_run_asm(): 1 if the open run goes on with it.
+int glr_page(u32 page)
+{
+  int st[15];
+  gpuUseTexture(page);
+  glr_state(st, 0);
+  return glrFastPage(st, 1);
 }
 
 // 1 to 15 words
@@ -737,11 +758,14 @@ next_packet:
   for (; list < list_end; list += 1 + len)
   {
 #ifdef POLY_RUN
-    if ((le32_to_u32(*list) >> 29) == 1 && !glr) {
+    if ((le32_to_u32(*list) >> 29) == 1 && (!glr || gpu_unai_sw_off)) {
       run.end = list_end;
       run.sum = cpu_cycles_sum + cpu_cycles;
       run.last = cpu_cycles;
-      list = (le32_t *)poly_run_asm(&run, list);
+      const u32 page = glrFast[7];
+      list = (le32_t *)(glr ? glr_run_asm(&run, list) : poly_run_asm(&run, list));
+      if (glr && glrFast[7] != page)
+        gpuUseTexture(glrFast[7]);
       cpu_cycles = run.last;
       cpu_cycles_sum = run.sum - cpu_cycles;
       list_end = run.end;
@@ -1257,9 +1281,17 @@ next_packet:
 #endif
       case 0xE1 ... 0xE6: { // Draw settings
         u32 cmd_word = le32_to_u32(gpu_unai.PacketBuffer.U4[0]);
+        const u32 old_word = ex_regs[(cmd_word >> 24) & 7];
         ex_regs[(cmd_word >> 24) & 7] = cmd_word;
         const u32 mode = gpu_unai.GPU_GP1;
+        if (glr && glrFastSync && (cmd != 0xE1 && old_word != cmd_word))
+          glrFastSync();
         gpuGP0Cmd_0xEx(gpu_unai, cmd_word);
+        if (glr && glrFastPage && ((mode ^ gpu_unai.GPU_GP1) & 0x1ff)) {
+          int st[15];
+          glr_state(st, 0);
+          glrFastPage(st, 0);
+        }
         if (unai_checker_req && cmd >= 0xE3 && cmd <= 0xE5)
           checkerArea();
         if (s_skip.on)
@@ -1367,6 +1399,8 @@ breakloop:
 
 void renderer_sync_ecmds(u32 *ecmds_)
 {
+  if (glrFastSync)
+    glrFastSync();
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
   // the funcs below expect LE
   uint32_t i, ecmds[8];

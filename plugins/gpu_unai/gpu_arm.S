@@ -2777,6 +2777,351 @@ FUNCTION(poly_run_asm): @ (run *, const u32 *packet)
     .cfi_endproc
     .ltorg
 
+@ One corner of a polygon for the GL rasteriser as six words, at \dst and for a quad's middle corners also
+@ at \dst2. r4: the last corner's coordinates in the packet, r5: flat colour | mask of U (Gouraud: 0x808080
+@ for the colour), r7: words from one corner to the next, r8: vertices,
+@ r9: mask of U << 24, r10: colours so far, r2, r3, lr: page, CLUT and mode
+.macro glr_corner_m n tex gouraud dst dst2
+    ldr     r0, [sp, #4+4*\n]
+.if \n == 0
+    add     r4, r4, #4
+.else
+    add     r4, r4, r7, lsl #2
+.endif
+.if \gouraud
+    ldr     r12,[r4, #-4]
+    bic     r12,r12,#0xff000000
+    orr     r12,r12,r9
+    eor     r1, r12,r5
+    orr     r10,r10,r1
+.endif
+.if \tex
+    ldr     r1, [r4, #4]
+    pkhbt   r1, r1, r1, lsl #8
+    uxtb16  r1, r1
+.else
+    mov     r1, #0
+.endif
+.ifc \dst2,no
+    add     r11,r8, #24*\dst
+    stmia   r11,{r0-r3,r12,lr}
+.else
+    add     r11,r8, #24*\dst2
+    stmia   r11,{r0-r3,r12,lr}
+    add     r11,r8, #24*\dst
+    stmia   r11,{r0-r3,r12,lr}
+.endif
+.endm
+
+.macro glr_corners_m tex gouraud
+.if \gouraud
+    ldr     r5, =0x808080
+    orr     r5, r5, r9
+.else
+    mov     r12,r5
+.endif
+    glr_corner_m 0, \tex, \gouraud, 0, no
+    bmi     1f
+    glr_corner_m 1, \tex, \gouraud, 1, no
+    glr_corner_m 2, \tex, \gouraud, 2, no
+    b       7f
+1:
+    glr_corner_m 1, \tex, \gouraud, 1, 3
+    glr_corner_m 2, \tex, \gouraud, 2, 4
+    glr_corner_m 3, \tex, \gouraud, 5, no
+    b       7f
+.endm
+
+@ Polygons for the GL rasteriser that go on the run of triangles it has open: into its vertices, with no
+@ call for each. The rest of it is in glrender.cpp, glrFastOpen() and glrFastSync(). Same arguments,
+@ result and run as poly_run_asm().
+@ glrFast: 00 next vertex, 04 last place for six, 08 coordinate mask, 0c sign, 10 offset - 0x400, 14 box min,
+@ 18 box max, 1c page, 20 CLUT, 24 its width or 0, 28 CLUTs min, 2c max, 30 opaque area left, 34 untextured
+@ area left, 38 what it starts from, 3c colours other than 0x808080, 40 four kinds: page, CLUT, mode, flags,
+@ 80 for each of 32 pages: its bits, 24, two words of nothing and the kinds
+FUNCTION(glr_run_asm): @ (run *, const u32 *packet)
+    .cfi_startproc
+    stmfd   sp!, {r3-r11,lr}
+    .cfi_def_cfa_offset 4*10
+    .cfi_rel_offset lr, 4*9
+    sub     sp, sp, #32
+    .cfi_adjust_cfa_offset 32
+    str     r0, [sp, #20]
+    mov     r4, r1
+    ldr     r11,[r0]
+    ldr     r6, =ESYM(glrFast)
+    str     r11,[sp, #24]
+    ldr     r5, [r4]
+10:
+    mov     r0, r5, lsr #24
+    and     r7, r0, #4
+    movs    r1, r0, lsl #28    @ carry: Gouraud, negative: a quad
+    mov     r7, r7, lsr #2
+    adc     r7, r7, #1         @ words from one corner to the next
+    add     r1, r7, r7, lsl #1
+    addmi   r1, r1, r7
+    addcc   r1, r1, #1
+    add     r1, r4, r1, lsl #2
+    cmp     r1, r11
+    bhi     9f
+    str     r1, [sp]           @ the command after this one
+    and     r2, r0, #6
+    add     r8, r6, r2, lsl #3
+    ldr     r9, [r8, #0x4c]    @ flags: 1 allowed, 2 opaque area, 4 untextured area; mask of U
+    ldmia   r6, {r2, r3}
+    tst     r9, #1
+    beq     9f
+    cmp     r2, r3
+    bhi     9f
+
+    add     r1, r4, #4
+    ldr     r2, [r1]           @ corner 0
+    ldr     r3, [r1, r7, lsl #2]!
+    ldr     r12,[r1, r7, lsl #2]
+    tst     r0, #4
+    beq     1f
+    ldrh    r11,[r1, #6]       @ page
+    ldr     lr, [r6, #0x1c]
+    eor     r11,r11,lr
+    movs    r11,r11,lsl #23
+    bne     70f
+    tst     r0, #8
+    beq     1f
+    @ a textured rectangle in scale becomes a sprite
+    eor     r10,r2, r3
+    movs    r10,r10,lsr #16
+    eoreq   r10,r2, r12
+    moveqs  r10,r10,lsl #16
+    bne     1f
+    ldrb    r10,[r1, #4]       @ u
+    ldrb    r11,[r4, #8]
+    sxth    lr, r3
+    sub     r10,r10,r11
+    sxth    r11,r2
+    sub     lr, lr, r11
+    sub     r10,lr, r10
+    add     r10,r10,#1
+    cmp     r10,#2
+    bls     9f
+1:
+    add     lr, r6, #8
+    ldmia   lr, {r10,r11,lr}   @ coordinate mask, sign, offset - 0x400
+    str     r0, [sp, #28]
+    and     r2, r2, r10
+    and     r3, r3, r10
+    and     r12,r12,r10
+    eor     r2, r2, r11
+    eor     r3, r3, r11
+    eor     r12,r12,r11
+    uadd16  r2, r2, lr
+    uadd16  r3, r3, lr
+    uadd16  r12,r12,lr
+    add     r0, sp, #4
+    stmia   r0, {r2, r3, r12}
+    tst     r5, #8<<24
+    beq     2f
+    ldr     r1, [r1, r7, lsl #3]
+    and     r1, r1, r10
+    eor     r1, r1, r11
+    uadd16  r1, r1, lr
+    str     r1, [sp, #16]
+2:
+    ssub16  r0, r2, r3
+    sel     r10,r3, r2         @ min
+    sel     r11,r2, r3         @ max
+    ssub16  r0, r12,r10
+    sel     r10,r10,r12
+    ssub16  r0, r12,r11
+    sel     r11,r12,r11
+    beq     2f
+    ssub16  r0, r1, r10
+    sel     r10,r10,r1
+    ssub16  r0, r1, r11
+    sel     r11,r1, r11
+2:
+    usub16  r0, r11,r10
+    tst     r0, #0xfe000000    @ 512 lines or 1024 columns: not drawn
+    tsteq   r0, #0xfc00
+    bne     8f
+    tst     r9, #6
+    beq     3f
+
+    @ twice the area
+    usub16  r2, r2, r12        @ 0 - 2
+    usub16  r3, r3, r12        @ 1 - 2
+    smulbt  r0, r2, r3
+    smulbt  lr, r3, r2
+    subs    r0, r0, lr
+    rsbmi   r0, r0, #0
+    tst     r5, #8<<24
+    beq     2f
+    usub16  r1, r1, r12        @ 3 - 2
+    smulbt  r2, r1, r3
+    smulbt  lr, r3, r1
+    subs    r2, r2, lr
+    rsbmi   r2, r2, #0
+    add     r0, r0, r2
+2:
+    add     lr, r6, #0x30
+    ldmia   lr, {r2, r3}
+    tst     r9, #2
+    subne   r2, r2, r0
+    tst     r9, #4
+    subne   r3, r3, r0
+    orrs    r12,r2, r3
+    bmi     8f
+    stmia   lr, {r2, r3}
+3:
+    add     r0, r6, #0x14
+    ldmia   r0, {r1, r2}
+    ssub16  r3, r10,r1
+    sel     r1, r1, r10
+    ssub16  r3, r11,r2
+    sel     r2, r11,r2
+    stmia   r0, {r1, r2}
+
+    ldr     r10,[r6, #0x3c]
+    and     r9, r9, #0xff000000
+    bic     r5, r5, #0xff000000
+    ldr     r0, [sp, #28]
+    ldr     r12,=0x808080
+    tst     r0, #4
+    beq     5f
+    ldr     r1, [r6, #0x38]
+    str     r1, [r6, #0x34]
+    ldrh    r1, [r4, #10]      @ CLUT
+    ldr     r2, [r6, #0x20]
+    cmp     r1, r2
+    beq     4f
+    ldr     r3, [r6, #0x24]
+    str     r1, [r6, #0x20]
+    mov     r2, r1, lsl #17
+    mov     r2, r2, lsr #23    @ y
+    and     r1, r1, #0x3f
+    mov     r1, r1, lsl #4
+    orr     r1, r1, r2, lsl #16
+    str     r1, [r6, #0x64]
+    str     r1, [r6, #0x74]
+    cmp     r3, #0
+    beq     4f
+    add     r3, r3, r1
+    add     r11,r6, #0x28
+    ldmia   r11,{r2, lr}
+    ssub16  r0, r1, r2
+    sel     r2, r2, r1
+    ssub16  r0, r3, lr
+    sel     lr, r3, lr
+    stmia   r11,{r2, lr}
+    ldr     r0, [sp, #28]
+4:
+    tst     r0, #1             @ the texels as they are
+    movne   r5, r12
+    bicne   r0, r0, #0x10
+5:
+    eor     r1, r5, r12
+    orr     r5, r5, r9
+    tst     r0, #0x10
+    orreq   r10,r10,r1
+    add     lr, r8, #0x40
+    ldmia   lr, {r2, r3, lr}
+    ldr     r8, [r6]
+    ands    r1, r0, #0x14
+    beq     60f
+    cmp     r1, #0x10
+    blo     61f
+    beq     62f
+    movs    r1, r0, lsl #28
+    glr_corners_m 1, 1
+70: @ another texture page, one this run has met or a new one
+    ldrh    r0, [r1, #6]
+    mov     r0, r0, lsl #23
+    mov     r0, r0, lsr #23
+    and     r2, r0, #31
+    add     r2, r2, r2, lsl #2
+    add     lr, r6, #0x80
+    add     lr, lr, r2, lsl #4
+    ldmia   lr!,{r2, r3, r9, r10}
+    cmp     r2, r0
+    bne     71f
+    str     r0, [r6, #0x1c]
+    mvn     r2, #0
+    str     r2, [r6, #0x20]
+    str     r3, [r6, #0x24]
+    add     r11,r6, #0x40
+    ldmia   lr!,{r0, r2, r3, r5, r7-r10}
+    stmia   r11!,{r0, r2, r3, r5, r7-r10}
+    ldmia   lr, {r0, r2, r3, r5, r7-r10}
+    stmia   r11,{r0, r2, r3, r5, r7-r10}
+    ldr     r5, [r4]
+    ldr     r11,[sp, #24]
+    b       10b
+71:
+    bl      glr_page
+    cmp     r0, #0
+    beq     9f
+    ldr     r5, [r4]
+    ldr     r11,[sp, #24]
+    ldr     r6, =ESYM(glrFast)
+    b       10b
+60:
+    movs    r1, r0, lsl #28
+    glr_corners_m 0, 0
+61:
+    movs    r1, r0, lsl #28
+    glr_corners_m 1, 0
+62:
+    movs    r1, r0, lsl #28
+    glr_corners_m 0, 1
+7:
+    addpl   r8, r8, #24*3
+    addmi   r8, r8, #24*6
+    ldr     r5, [sp, #28]
+    str     r8, [r6]
+    str     r10,[r6, #0x3c]
+    and     r0, r5, #0x14
+    adr     r1, glr_cycles
+    ldr     r2, [r1, r0]
+    ldr     r10,[sp, #20]
+    ldr     r11,[sp, #24]
+    ldr     r1, [r10,#8]
+    ldr     r4, [sp]
+    str     r2, [r10,#0x0c]
+    add     r1, r1, r2
+    str     r1, [r10,#8]
+    cmp     r4, r11
+    bne     7f
+    str     r5, [r10,#0x10]
+    ldr     r0, [r10,#4]
+    cmp     r0, #0
+    beq     9f
+    bl      gpu_next_packet
+    cmp     r0, #0
+    moveq   r4, r11
+    beq     9f
+    ldr     r6, =ESYM(glrFast)
+    mov     r4, r0
+    add     r11,r0, r3, lsl #2
+    str     r11,[sp, #24]
+7:
+    ldr     r5, [r4]
+    mov     r1, r5, lsr #29
+    cmp     r1, #1
+    beq     10b
+8:
+9:
+    ldr     r10,[sp, #20]
+    ldr     r11,[sp, #24]
+    mov     r0, r4
+    str     r11,[r10]
+    add     sp, sp, #32
+    .cfi_adjust_cfa_offset -32
+    ldmfd   sp!, {r3-r11,pc}
+    .cfi_endproc
+    .align 2
+glr_cycles:
+    .word   23, 113, 0, 0, 167, 248
+    .ltorg
+
 @ The first half of a triangle's work for the row loops above: the same numbers as polyRowsTriangle() in
 @ gpu_raster_polygon.h, which also takes the triangles cut by the upper or the lower edge of the drawing
 @ area. Two coordinates or two vertices share a register, so most steps do the work of two.

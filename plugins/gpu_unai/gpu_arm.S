@@ -2839,6 +2839,7 @@ FUNCTION(poly_run_asm): @ (run *, const u32 *packet)
 @ 18 box max, 1c page, 20 CLUT, 24 its width or 0, 28 CLUTs min, 2c max, 30 opaque area left, 34 untextured
 @ area left, 38 what it starts from, 3c colours other than 0x808080, 40 four kinds: page, CLUT, mode, flags,
 @ 80 for each of 32 pages: its bits, 24, two words of nothing and the kinds
+@ run, after what poly_run_asm() has: 14 what goes besides polygons: 1 lines and tiles, 2 sprites, 18 drawing area
 FUNCTION(glr_run_asm): @ (run *, const u32 *packet)
     .cfi_startproc
     stmfd   sp!, {r3-r11,lr}
@@ -2852,6 +2853,9 @@ FUNCTION(glr_run_asm): @ (run *, const u32 *packet)
     ldr     r6, =ESYM(glrFast)
     str     r11,[sp, #24]
     ldr     r5, [r4]
+    mov     r1, r5, lsr #29
+    cmp     r1, #1
+    bne     80f
 10:
     mov     r0, r5, lsr #24
     and     r7, r0, #4
@@ -3063,6 +3067,301 @@ FUNCTION(glr_run_asm): @ (run *, const u32 *packet)
     ldr     r11,[sp, #24]
     ldr     r6, =ESYM(glrFast)
     b       10b
+
+80: @ a rectangle or a line of the page that the open run has; the rare kinds are left to the caller
+    sub     r1, r1, #2
+    cmp     r1, #1
+    bhi     9f
+    ldr     r10,[sp, #20]
+    mov     r0, r5, lsr #24
+    ldr     r12,[r10,#0x14]
+    bne     90f
+    tst     r0, #4
+    moveq   r3, #1
+    movne   r3, #2
+    tst     r12,r3
+    beq     9f
+    and     r2, r0, #6
+    add     r9, r6, r2, lsl #3
+    ldr     r3, [r9, #0x4c]    @ flags
+    add     r8, r4, #8
+    tst     r0, #4
+    addne   r8, r8, #4
+    ands    r7, r0, #0x18
+    addeq   r8, r8, #4
+    cmp     r8, r11
+    bhi     9f
+    tst     r3, #1
+    beq     9f
+    str     r8, [sp]
+    movs    r7, r7, lsr #3
+    bne     1f
+    ldr     r12,[r8, #-4]
+    ldr     r2, =0x01ff03ff
+    and     r12,r12,r2
+    movs    r1, r12,lsl #16
+    movnes  r1, r12,lsr #16
+    beq     9f
+    b       2f
+1:
+    cmp     r7, #2
+    movlo   r12,#1
+    moveq   r12,#8
+    movhi   r12,#16
+    orr     r12,r12,r12,lsl #16
+2:
+    ldmia   r6, {r7, r8, lr}   @ next, last, coordinate mask
+    cmp     r7, r8
+    bhi     9f
+    ldr     r2, [r6, #0x10]
+    ldr     r1, [r4, #4]
+    uadd16  r1, r1, r2         @ the sum wraps, unlike a polygon's corner
+    ldr     r2, [r6, #0x0c]
+    and     r1, r1, lr
+    usub16  r1, r1, r2         @ left | top
+    uadd16  r2, r1, r12        @ right | bottom
+    tst     r0, #4
+    bne     3f
+    tst     r3, #4
+    beq     1f
+    smulbt  lr, r12,r12
+    ldr     r10,[r6, #0x34]
+    subs    r10,r10,lr, lsl #1
+    bmi     9f
+    str     r10,[r6, #0x34]
+1:
+    ldr     lr, =0x808080
+    mov     r8, #0
+    mov     r10,#0
+    b       5f
+3:
+    ldrh    lr, [r4, #8]
+    and     r8, lr, #255
+    mov     r10,lr, lsr #8
+    tst     lr, #1             @ glrender.cpp cuts it into columns
+    bne     9f
+    orr     r8, r8, r10,lsl #16
+    uadd16  r10,r8, r12
+    sub     lr, r10,#1
+    sub     lr, lr, #0x10000
+    tst     lr, #0xff00        @ past the end of the page
+    tsteq   lr, #0xff000000
+    bne     9f
+    ldr     lr, [r6, #0x38]
+    str     lr, [r6, #0x34]
+    ldrh    lr, [r4, #10]      @ CLUT
+    ldr     r11,[r6, #0x20]
+    cmp     lr, r11
+    beq     4f
+    str     lr, [r6, #0x20]
+    mov     r4, lr, lsl #17
+    mov     r4, r4, lsr #23
+    and     lr, lr, #0x3f
+    mov     lr, lr, lsl #4
+    orr     r4, lr, r4, lsl #16
+    ldr     lr, [r6, #0x24]
+    str     r4, [r6, #0x64]
+    str     r4, [r6, #0x74]
+    cmp     lr, #0
+    beq     4f
+    add     lr, lr, r4
+    ldr     r11,[r6, #0x28]
+    ssub16  r12,r4, r11
+    sel     r11,r11,r4
+    str     r11,[r6, #0x28]
+    ldr     r11,[r6, #0x2c]
+    ssub16  r12,lr, r11
+    sel     r11,lr, r11
+    str     r11,[r6, #0x2c]
+4:
+    ldr     lr, =0x808080
+    tst     r0, #1
+    movne   r5, lr
+5:
+    bic     r5, r5, #0xff000000
+    ldr     r12,[r6, #0x3c]
+    eor     r11,r5, lr
+    orr     r12,r12,r11
+    str     r12,[r6, #0x3c]
+    and     r3, r3, #0xff000000
+    orr     r12,r5, r3
+    str     r0, [sp, #28]
+    ldr     r11,[r6, #0x14]
+    ssub16  lr, r1, r11
+    sel     r11,r11,r1
+    str     r11,[r6, #0x14]
+    ldr     r11,[r6, #0x18]
+    ssub16  lr, r2, r11
+    sel     r11,r2, r11
+    str     r11,[r6, #0x18]
+    @ cycles: 8 and half the pixels inside the drawing area
+    ldr     r4, [sp, #20]
+    mov     r0, #8
+    ldr     r3, [r4, #0x18]
+    ldr     r11,[r4, #0x1c]
+    ssub16  lr, r1, r3
+    sel     r3, r1, r3
+    ssub16  lr, r2, r11
+    sel     r11,r11,r2
+    ssub16  r11,r11,r3
+    sxth    r3, r11
+    cmp     r3, #0
+    ble     1f
+    movs    r11,r11,asr #16
+    movgt   r3, r3, lsr #1
+    smlabbgt r0, r3, r11, r0
+1:
+    str     r0, [sp, #4]
+    ldr     r11,[r9, #0x44]
+    ldr     lr, [r9, #0x48]
+    ldr     r9, [r9, #0x40]
+    mov     r3, r1
+    mov     r4, r8
+    stmia   r7!,{r3, r4, r9, r11, r12, lr}
+    pkhbt   r3, r2, r1
+    pkhbt   r4, r10,r8
+    pkhbt   r5, r1, r2
+    pkhbt   r6, r8, r10
+    stmia   r7!,{r3, r4, r9, r11, r12, lr}
+    stmia   r7!,{r5, r6, r9, r11, r12, lr}
+    stmia   r7!,{r3, r4, r9, r11, r12, lr}
+    stmia   r7!,{r5, r6, r9, r11, r12, lr}
+    ldr     r6, =ESYM(glrFast)
+    mov     r3, r2
+    mov     r4, r10
+    stmia   r7!,{r3, r4, r9, r11, r12, lr}
+    str     r7, [r6]
+    ldr     r5, [sp, #28]
+    ldr     r2, [sp, #4]
+    b       75f
+
+90: @ a line: the quad of glrLineQuad() in glrline.h
+    tst     r12,#1
+    beq     9f
+    tst     r0, #8             @ a strip
+    bne     9f
+    and     r2, r0, #2
+    add     r9, r6, r2, lsl #3
+    ldr     r3, [r9, #0x4c]
+    add     r8, r4, #12
+    tst     r0, #0x10
+    addne   r8, r8, #4
+    cmp     r8, r11
+    bhi     9f
+    tst     r3, #1
+    beq     9f
+    str     r8, [sp]
+    ldmia   r6, {r7, r10}
+    cmp     r7, r10
+    bhi     9f
+    ldr     r1, [r4, #4]
+    ldr     r2, [r8, #-4]
+    tst     r0, #0x10
+    moveq   r7, r5
+    ldrne   r7, [r4, #8]
+    add     lr, r6, #8
+    ldmia   lr, {r10,r11,lr}
+    and     r1, r1, r10
+    and     r2, r2, r10
+    eor     r1, r1, r11
+    eor     r2, r2, r11
+    uadd16  r1, r1, lr
+    uadd16  r2, r2, lr
+    ssub16  r8, r2, r1
+    movs    r10,r8, asr #16    @ dy
+    mov     lr, r10
+    rsbmi   lr, r10,#0
+    sxth    r11,r8             @ dx
+    movs    r12,r11
+    rsbmi   r12,r11,#0
+    cmp     r12,#1024
+    bhs     9f
+    cmp     lr, #512
+    bhs     9f
+    cmp     r12,lr
+    movge   r8, r11
+    movge   lr, #1             @ along x
+    movlt   r8, r10
+    movlt   r12,lr
+    movlt   lr, #0
+    tst     r3, #4
+    beq     1f
+    ldr     r10,[r6, #0x34]
+    sub     r10,r10,r12,lsl #1
+    subs    r10,r10,#2
+    bmi     9f
+    str     r10,[r6, #0x34]
+1:
+    cmp     r8, #0
+    bge     1f
+    mov     r10,r1
+    mov     r1, r2
+    mov     r2, r10
+    mov     r10,r5
+    mov     r5, r7
+    mov     r7, r10
+1:
+    str     r0, [sp, #28]
+    mov     r10,#1
+    str     r10,[r6, #0x3c]
+    and     r3, r3, #0xff000000
+    bic     r5, r5, #0xff000000
+    bic     r7, r7, #0xff000000
+    orr     r5, r5, r3
+    orr     r7, r7, r3
+    orr     r10,r10,r10,lsl #16
+    ssub16  r8, r1, r2
+    sel     r11,r2, r1
+    sel     r12,r1, r2
+    uadd16  r12,r12,r10
+    ldr     r10,[r6, #0x14]
+    ssub16  r8, r11,r10
+    sel     r10,r10,r11
+    str     r10,[r6, #0x14]
+    ldr     r10,[r6, #0x18]
+    ssub16  r8, r12,r10
+    sel     r10,r12,r10
+    str     r10,[r6, #0x18]
+    ldr     r10,[r6]
+    cmp     lr, #0
+    movne   r0, r2
+    movne   r3, r1
+    movne   r8, r7
+    movne   r6, r5
+    moveq   r0, r1
+    moveq   r3, r2
+    moveq   r8, r5
+    moveq   r6, r7
+    mov     r4, #1
+    uadd16  r0, r0, r4
+    uadd16  r2, r2, r4
+    mov     r4, #0x10000
+    uadd16  r3, r3, r4
+    uadd16  r2, r2, r4
+    mov     r4, #0
+    ldr     r11,[r9, #0x44]
+    ldr     lr, [r9, #0x48]
+    ldr     r9, [r9, #0x40]
+    orr     lr, lr, #0x100
+    mov     r12,r5
+    stmia   r10!,{r1, r4, r9, r11, r12, lr}
+    mov     r12,r8
+    stmia   r10!,{r0, r4, r9, r11, r12, lr}
+    mov     r12,r6
+    stmia   r10!,{r3, r4, r9, r11, r12, lr}
+    mov     r12,r8
+    stmia   r10!,{r0, r4, r9, r11, r12, lr}
+    mov     r12,r6
+    ldr     r6, =ESYM(glrFast)
+    stmia   r10!,{r3, r4, r9, r11, r12, lr}
+    mov     r12,r7
+    stmia   r10!,{r2, r4, r9, r11, r12, lr}
+    str     r10,[r6]
+    ldr     r5, [sp, #28]
+    mov     r2, #8
+    b       75f
+    .ltorg
+
 60:
     movs    r1, r0, lsl #28
     glr_corners_m 0, 0
@@ -3081,6 +3380,7 @@ FUNCTION(glr_run_asm): @ (run *, const u32 *packet)
     and     r0, r5, #0x14
     adr     r1, glr_cycles
     ldr     r2, [r1, r0]
+75: @ r2: cycles, r5: the command
     ldr     r10,[sp, #20]
     ldr     r11,[sp, #24]
     ldr     r1, [r10,#8]
@@ -3107,6 +3407,7 @@ FUNCTION(glr_run_asm): @ (run *, const u32 *packet)
     mov     r1, r5, lsr #29
     cmp     r1, #1
     beq     10b
+    bhi     80b
 8:
 9:
     ldr     r10,[sp, #20]

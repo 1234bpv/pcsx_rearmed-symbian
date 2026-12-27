@@ -373,7 +373,7 @@ static int unai_glr;
 extern "C" void gpu_unai_set_glr(int on) { unai_glr = on; }
 
 // The run of triangles that the GL rasteriser has open for glr_run_asm(), see TGlrFast in glrender.cpp.
-extern "C" { u32 glrFast[32 + 32 * 20] __attribute__((aligned(32))); }
+extern "C" { u32 glrFast[32 + 32 * 20 + 8] __attribute__((aligned(32))); }
 
 // Switch for disabling the software pass. The frontend sets it to 1 alongside the
 // "swoff" argument: the scene is then rendered only by MBX. VRAM after this contains only what
@@ -750,7 +750,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
   const int glr = unai_glr;
 #if defined(POLY_ROWS_ASM) && !defined(UNAI_CF_TIME) && !defined(UNAI_DRAWSTATS)
 #define POLY_RUN
-  struct { le32_t *end; void *chain; int sum, last; u32 cmd; } run;  // see poly_run_asm()
+  struct { le32_t *end; void *chain; int sum, last; u32 cmd, prims, areaMin, areaMax; } run;  // see poly_run_asm() and glr_run_asm()
   run.chain = gpu.chain.rambase ? &gpu.chain : NULL;
 #endif
 
@@ -758,13 +758,20 @@ next_packet:
   for (; list < list_end; list += 1 + len)
   {
 #ifdef POLY_RUN
-    if ((le32_to_u32(*list) >> 29) == 1 && (!glr || gpu_unai_sw_off)) {
+    const u32 kind = le32_to_u32(*list) >> 29;
+    if (glr ? kind - 1 < 3 && gpu_unai_sw_off : kind == 1) {
       run.end = list_end;
       run.sum = cpu_cycles_sum + cpu_cycles;
       run.last = cpu_cycles;
-      const u32 page = glrFast[7];
+      const u32 page = glrFast[7], mode = gpu_unai.GPU_GP1 & 0x1ff;
+      run.prims = 0;
+      if (glr && glrFast[32 + 32 * 20] && page == mode)
+        run.prims = (gpu_unai.GPU_GP1 & 0x3000) ? 1 : 3;
+      run.areaMin = gpu_unai.DrawingArea[0] | (gpu_unai.DrawingArea[1] << 16);
+      run.areaMax = gpu_unai.DrawingArea[2] | (gpu_unai.DrawingArea[3] << 16);
       list = (le32_t *)(glr ? glr_run_asm(&run, list) : poly_run_asm(&run, list));
-      if (glr && glrFast[7] != page)
+      // The run may have come back to its first page by way of glr_page().
+      if (glr && (glrFast[7] != page || (gpu_unai.GPU_GP1 & 0x1ff) != mode))
         gpuUseTexture(glrFast[7]);
       cpu_cycles = run.last;
       cpu_cycles_sum = run.sum - cpu_cycles;

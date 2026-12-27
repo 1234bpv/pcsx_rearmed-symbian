@@ -586,26 +586,22 @@ INLINE int do_samples_adpcm(int *dst,
 static int do_samples_skip(int ch, int ns_to)
 {
  SPUCHAN *s_chan = &spu.s_chan[ch];
- int spos = s_chan->spos;
+ const int block = 28 << 16;
+ int start = s_chan->spos + (s_chan->iSBPos << 16);
  int sinc = s_chan->sinc;
- int ret = ns_to, ns, d;
+ int end = start + sinc * ns_to;
+ int ret = ns_to, pos;
 
- spos += s_chan->iSBPos << 16;
-
- for (ns = 0; ns < ns_to; ns++)
+ // from block to block, the samples between them only move the position
+ for (pos = block; pos <= end; pos += block)
  {
-  spos += sinc;
-  while (spos >= 28*0x10000)
-  {
-   d = skip_block(ch);
-   if (d && ns < ret)
-    ret = ns;
-   spos -= 28*0x10000;
-  }
+  if (skip_block(ch) && ret == ns_to)
+   ret = pos <= start ? 0 : (pos - start - 1) / sinc;
  }
+ end -= pos - block;
 
- s_chan->iSBPos = spos >> 16;
- s_chan->spos = spos & 0xffff;
+ s_chan->iSBPos = end >> 16;
+ s_chan->spos = end & 0xffff;
 
  return ret;
 }

@@ -228,6 +228,7 @@ INLINE forceinline int adsr_do(int *samples, ADSRInfoEx *adsr, int ns_to,
         if (do_samples)
           for (; ns < ns_to; ns++)
             samples[ns] = 0;
+        ns = ns_to; // the voice goes on, silent
       }
     }
     break;

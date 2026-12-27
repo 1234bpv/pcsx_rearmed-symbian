@@ -1200,7 +1200,9 @@ static void do_channel_work(struct work_item *work)
 
    if (work->ch[ch].bFMod == 2)                         // fmod freq channel
     memcpy(iFMod, &ChanBuf, ns_to * sizeof(iFMod[0]));
-   if (work->ch[ch].bRVBActive && work->rvb_addr)
+   if (!(work->ctrl & CTRL_MUTE))
+    ;
+   else if (work->ch[ch].bRVBActive && work->rvb_addr)
     mix_chan_rvb(work->SSumLR, ns_to,
       work->ch[ch].vol_l, work->ch[ch].vol_r, RVB);
    else
@@ -1597,6 +1599,10 @@ static void RemoveStreams(void)
 
 /* special code for TI C64x DSP */
 #include "spu_c64x.c"
+
+#elif defined(PS1_ARM7)
+
+#include "spu_arm7.c"
 
 #elif defined(USE_ASYNC_SPU)
 

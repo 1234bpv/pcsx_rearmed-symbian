@@ -1278,8 +1278,31 @@ static int uncompress2_pcsx(void *out, unsigned long *out_size, void *in, unsign
 	return ret == 1 ? 0 : ret;
 }
 
+#ifdef PS1_ARM7
+#include "../../src/symbian/arm7spu.h"
+
+static void arm7_next_block(int block)
+{
+	const unsigned int unpacked = sizeof(compr_img->buff_raw[0]) << compr_img->block_shift;
+	unsigned char *room;
+	unsigned int size;
+	off_t start;
+
+	if (block >= compr_img->index_len || (compr_img->index_table[block] & OFF_T_MSB))
+		return;
+	start = compr_img->index_table[block];
+	size = (compr_img->index_table[block + 1] & ~OFF_T_MSB) - start;
+	room = arm7_unpack_room(size);
+	if (room && fseeko(cdHandle, start, SEEK_SET) == 0 && fread(room, 1, size, cdHandle) == size)
+		arm7_unpack_start(block, size, unpacked);
+}
+#endif
+
 static int cdread_compressed(FILE *f, unsigned int base, void *dest, int sector)
 {
+#ifdef PS1_ARM7
+	const unsigned char *ready;
+#endif
 	unsigned long cdbuffer_size, cdbuffer_size_expect;
 	unsigned int size;
 	int is_compressed;
@@ -1303,6 +1326,16 @@ static int cdread_compressed(FILE *f, unsigned int base, void *dest, int sector)
 		SysPrintf("sector %d is past img end\n", sector);
 		return -1;
 	}
+
+#ifdef PS1_ARM7
+	ready = arm7_unpack_take(block);
+	if (ready && !g_arm7Check) {
+		memcpy(compr_img->buff_raw[0], ready, sizeof(compr_img->buff_raw[0]) << compr_img->block_shift);
+		compr_img->current_block = block;
+		arm7_next_block(block + 1);
+		goto finish;
+	}
+#endif
 
 	start_byte = compr_img->index_table[block] & ~OFF_T_MSB;
 	if (fseeko(cdHandle, start_byte, SEEK_SET) != 0) {
@@ -1342,6 +1375,11 @@ static int cdread_compressed(FILE *f, unsigned int base, void *dest, int sector)
 
 	// done at last!
 	compr_img->current_block = block;
+#ifdef PS1_ARM7
+	if (ready)
+		arm7_unpack_checked(!memcmp(ready, compr_img->buff_raw[0], sizeof(compr_img->buff_raw[0]) << compr_img->block_shift));
+	arm7_next_block(block + 1);
+#endif
 
 finish:
 	if (dest != NULL)

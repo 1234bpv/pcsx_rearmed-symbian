@@ -2226,7 +2226,7 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
       }
 #endif
       case GTEOP_RTPS:
-        // the asm projection knows no multiplier but 16:9 (X times 3/4); others go to C
+        // the asm projection knows only X times 3/4 (16:9) and 75/128 (800x352); others go to C
         if (shift && !lm && g_gte_fx_q12 == 4096 && g_gte_fy_q12 == 4096) {
 #if defined(__ARM_NEON__)
           handler = need_flags ? gteRTPS_sf1lm0_neon : gteRTPS_sf1lm0_nf_neon;
@@ -2237,10 +2237,12 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
 #if defined(HAVE_ARMV5) && !defined(__ARM_NEON__)
         else if (shift && !lm && g_gte_fx_q12 == 3072 && g_gte_fy_q12 == 4096)
           handler = need_flags ? gteRTPS_sf1lm0_ws_arm : gteRTPS_sf1lm0_ws_nf_arm;
+        else if (shift && !lm && g_gte_fx_q12 == 2400 && g_gte_fy_q12 == 4096)
+          handler = need_flags ? gteRTPS_sf1lm0_wu_arm : gteRTPS_sf1lm0_wu_nf_arm;
 #endif
         goto do_handler;
       case GTEOP_RTPT:
-        // the asm projection knows no multiplier but 16:9 (X times 3/4); others go to C
+        // the asm projection knows only X times 3/4 (16:9) and 75/128 (800x352); others go to C
         if (shift && !lm && g_gte_fx_q12 == 4096 && g_gte_fy_q12 == 4096) {
 #if defined(__ARM_NEON__)
           handler = need_flags ? gteRTPT_sf1lm0_neon : gteRTPT_sf1lm0_nf_neon;
@@ -2251,6 +2253,8 @@ static void c2op_assemble(struct compile_state *st, int i, const struct regstat 
 #if defined(HAVE_ARMV5) && !defined(__ARM_NEON__)
         else if (shift && !lm && g_gte_fx_q12 == 3072 && g_gte_fy_q12 == 4096)
           handler = need_flags ? gteRTPT_sf1lm0_ws_arm : gteRTPT_sf1lm0_ws_nf_arm;
+        else if (shift && !lm && g_gte_fx_q12 == 2400 && g_gte_fy_q12 == 4096)
+          handler = need_flags ? gteRTPT_sf1lm0_wu_arm : gteRTPT_sf1lm0_wu_nf_arm;
 #endif
         goto do_handler;
 #ifdef HAVE_GTE_ARMV6

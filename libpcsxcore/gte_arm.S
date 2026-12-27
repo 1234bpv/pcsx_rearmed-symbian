@@ -10,7 +10,14 @@
 
 // WS: the widescreen copies of RTPS and RTPT (gte_ws_arm.S, gte_ws_nf_arm.S). X is projected
 // with 3/4 of the quotient, as the C handlers do for g_gte_fx_q12 == 3072, and Y as usual.
-#if defined(WS) && defined(FLAGLESS)
+// WS800: the same with 75/128 (g_gte_fx_q12 == 2400) for a screen of 800x352 (gte_wu_*.S).
+#if defined(WS800) && defined(FLAGLESS)
+#define gteRTPS_sf1lm0_arm gteRTPS_sf1lm0_wu_nf_arm
+#define gteRTPT_sf1lm0_arm gteRTPT_sf1lm0_wu_nf_arm
+#elif defined(WS800)
+#define gteRTPS_sf1lm0_arm gteRTPS_sf1lm0_wu_arm
+#define gteRTPT_sf1lm0_arm gteRTPT_sf1lm0_wu_arm
+#elif defined(WS) && defined(FLAGLESS)
 #define gteRTPS_sf1lm0_arm gteRTPS_sf1lm0_ws_nf_arm
 #define gteRTPT_sf1lm0_arm gteRTPT_sf1lm0_ws_nf_arm
 #elif defined(WS)
@@ -64,6 +71,17 @@
 .syntax unified
 .text
 .align 2
+
+@ the quotient times the share of X the widescreen projection keeps
+.macro scale_x rd rs
+#ifdef WS800
+    add      \rd, \rs, \rs, lsl #2
+    rsb      \rd, \rd, \rd, lsl #4
+    mov      \rd, \rd, lsr #7
+#else
+    sub      \rd, \rs, \rs, lsr #2
+#endif
+.endm
 
 @ prepare work reg for ssatx
 @ in: wr reg, bit to saturate to
@@ -236,7 +254,7 @@ FUNCTION(gteRTPS_sf1lm0_arm):     @ r0=CP2 (d,c),
     usat     r6, #17,r6           @ quotient
     ldr      r7, [r0, #4*17]      @ gteSZ1
     smlawt   r9, r6, r1, r9
-WS_(sub      r12,r6, r6, lsr #2 )
+WS_(scale_x  r12, r6 )
 WS_(smlawb   r8, r12,r1, r8     )
 NWS(smlawb   r8, r6, r1, r8     )
     smull    r4, r5, r10,r6
@@ -365,7 +383,7 @@ NWS(smlawb   r8, r6, r1, r8     )
     orr         r5, r5, r8, lsl #16
     cmp         r5, r4
     subhs       r5, r4, #1           @ quotient
-WS_(sub         r3, r5, r5, lsr #2 ) @ quotient * 3/4, for X
+WS_(scale_x     r3, r5 ) @ quotient * 3/4, for X
     mov         r4, r1,  asr #31
     mov         r8, r12, asr #31
 NWS(smlal       r1, r4, r10, r5    ) @ mac0_0 = gteOFX + gteIR1 * quotient @ slow :(
@@ -528,13 +546,13 @@ FUNCTION(gteRTPT_sf1lm0_arm):     @ r0=CP2 (d,c),
     mov      r6, r6, asr #16
     mov      r7, r7, asr #16
     smlawt   r12,r2, r4, r7
-WS_(sub      r2, r2, r2, lsr #2 )
+WS_(scale_x  r2, r2 )
     smlawb   r9, r2, r4, r6
     smlawt   r4, r3, r5, r7
-WS_(sub      r3, r3, r3, lsr #2 )
+WS_(scale_x  r3, r3 )
     smlawb   r10,r3, r5, r6
     smlawt   r5, lr, r1, r7
-WS_(sub      r2, lr, lr, lsr #2 )
+WS_(scale_x  r2, lr )
 WS_(smlawb   r11,r2, r1, r6     )
 NWS(smlawb   r11,lr, r1, r6     )
     ldrsh    r1, [r0, #4*(32+27)] @ gteDQA
@@ -813,7 +831,7 @@ NWS(smlawb   r11,lr, r1, r6     )
 NWS(smlal       r2, r1, r4, r7    ) @ mac0_0 = gteOFX + gteIR1 * quotient @ slow :(
     mov         r11,r3
     smlal       r3, r6, r5, r7    @ mac0_1 = gteOFY + gteIR2 * quotient
-WS_(sub         r7, r7, r7, lsr #2 ) @ the quotient of v0 is not needed after this
+WS_(scale_x     r7, r7 ) @ the quotient of v0 is not needed after this
 WS_(smlal       r2, r1, r4, r7    )
     ldrd_       r4, r5, sp, 4*(8+3) @ mac|12 v1
     ssatx_prep  r7, 16
@@ -827,7 +845,7 @@ WS_(smlal       r2, r1, r4, r7    )
     mov         r7,  r11, asr #31
 NWS(smlal       r10, r4, r12, r8  ) @ mac1_0
     smlal       r11, r7, r2,  r8  @ mac1_1
-WS_(sub         r8, r8, r8, lsr #2 ) @ the quotient of v1 is not needed after this
+WS_(scale_x     r8, r8 ) @ the quotient of v1 is not needed after this
 WS_(smlal       r10, r4, r12, r8  )
  F( cmp         r2, r5       )
  F( orrne       lr, #(1<<23) )    @ IR2/limB2
@@ -894,7 +912,7 @@ NWS(smlal       r2, r1, r10, r9      ) @ mac2_0 = gteOFX + gteIR1 * quotient
     mov         r12,r5, asr #31
     smlal       r3, r4, r11, r9      @ mac2_1 = gteOFY + gteIR2 * quotient
     smlal       r5, r12,r6,  r9      @ mac2_2 = gteDQB + gteDQA * quotient
-WS_(sub         r9, r9, r9, lsr #2 ) @ the quotient of v2 is not needed after this
+WS_(scale_x     r9, r9 ) @ the quotient of v2 is not needed after this
 WS_(smlal       r2, r1, r10, r9      )
     strd        r10,r11, [r0, #4*9]  @ gteIR|12 v2
     mov         r2, r2, lsr #16

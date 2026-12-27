@@ -32,6 +32,11 @@ void gteRTPS_sf1lm0_ws_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteRTPS_sf1lm0_ws_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteRTPT_sf1lm0_ws_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteRTPT_sf1lm0_ws_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
+// X with 75/128 of the quotient: g_gte_fx_q12 == 2400 (800x352).
+void gteRTPS_sf1lm0_wu_arm(psxCP2Regs *cp2_regs, u32 opcode);
+void gteRTPS_sf1lm0_wu_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
+void gteRTPT_sf1lm0_wu_arm(psxCP2Regs *cp2_regs, u32 opcode);
+void gteRTPT_sf1lm0_wu_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteRTPT_sf1lm0_nf_arm(psxCP2Regs *cp2_regs, u32 opcode);
 void gteNCLIP_arm(psxCP2Regs *cp2_regs, u32 opcode);
 #ifdef HAVE_ARMV6

@@ -3914,6 +3914,9 @@ poly_seeds:
 poly_triangle_m poly_triangle_t_asm, 1, 0, polyRowsCutT
 poly_triangle_m poly_triangle_gt_asm, 1, 1, polyRowsCutGT
 
+@ Moves the core within its page: 0xC00 lower, booting NFS on the E7 took 9 % longer.
+.space 0xC00
+
 #endif // HAVE_ARMV6
 
 #ifdef __ELF__

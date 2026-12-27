@@ -23,6 +23,7 @@ typedef char arm7_sb_size[sizeof(sample_buf) * (MAXCHAN + 1) == 1600 ? 1 : -1];
 
 static struct {
  unsigned char *win;
+ unsigned char *own_ram; // the sound memory while the ARM7 is off
  enum { A7_IDLE, A7_MIXES, A7_UNPACKS } busy;
  int dead, stale;
  unsigned int given; // pieces that the ARM7 has now
@@ -46,9 +47,9 @@ static void a7_flush_mixed(void)
   arm7_flush(A7_RAM + spu.rvb->StartAddr * 2, (0x40000 - spu.rvb->StartAddr) * 2);
 }
 
-#ifdef PS1_BENCH
-/* the ARM11 mixes the same once more and compares */
+/* the ARM11 mixes the same once more and compares; bench only */
 int g_arm7Check;
+#ifdef PS1_BENCH
 int g_arm7Die; /* after so many pieces the ARM7 is left without its sign of life */
 static struct {
  struct work_item work[WORK_MAXCNT];
@@ -295,10 +296,30 @@ static void thread_sync_caches(void)
  a7.sb_there = 0;
 }
 
+/* the voices hold addresses in the sound memory */
+static void a7_move_ram(unsigned char *to)
+{
+ unsigned char *from = spu.spuMemC;
+ int ch;
+
+ memcpy(to, from, 512 * 1024 + 16);
+ for (ch = 0; ch < MAXCHAN; ch++) {
+  if (spu.s_chan[ch].pCurr)
+   spu.s_chan[ch].pCurr += to - from;
+  if (spu.s_chan[ch].pLoop)
+   spu.s_chan[ch].pLoop += to - from;
+ }
+ spu.pSpuIrq += to - from;
+ spu.spuMemC = to;
+}
+
+/* also in the middle of a game, through SPUconfigure() */
 static void init_spu_thread(void)
 {
+ if (worker)
+  return;
  spu.sb_thread = spu.sb_thread_;
- if (!spu_config.iUseThread || worker)
+ if (!spu_config.iUseThread)
   return;
  memset(&a7, 0, sizeof(a7));
  memset(&unp, 0, sizeof(unp));
@@ -312,11 +333,10 @@ static void init_spu_thread(void)
   spu_config.iUseThread = 0;
   return;
  }
- memcpy(a7.win + A7_RAM, spu.spuMemC, 512 * 1024 + 16);
- free(spu.spuMemC);
- spu.spuMemC = a7.win + A7_RAM;
- spu.pSpuIrq = spu.spuMemC;
+ a7.own_ram = spu.spuMemC;
+ a7_move_ram(a7.win + A7_RAM);
  spu.sb_thread = (sample_buf *)(a7.win + A7_SB);
+ memcpy(spu.sb_thread, spu.sb_thread_, sizeof(spu.sb_thread_));
  spu.bMemDirty = 1;
 }
 
@@ -324,6 +344,10 @@ static void exit_spu_thread(void)
 {
  if (worker == NULL)
   return;
+ sync_worker_thread(1);
+ thread_sync_caches();
+ memcpy(spu.sb_thread_, spu.sb_thread, sizeof(spu.sb_thread_));
+ a7_move_ram(a7.own_ram);
  ps1LogFmt("arm7", "items=%u packs=%u by_arm11=%u waited=%u wait_ticks=%u submit_ticks=%u flushes=%u dead=%d",
   a7.items, a7.packs, a7.by_arm11, a7.waited, a7.wait_ticks, a7.submit_ticks, a7.flushes, a7.dead);
  ps1LogFmt("arm7", "blocks=%u taken=%u late=%u late_ticks=%u same=%u bad=%u",
@@ -333,8 +357,24 @@ static void exit_spu_thread(void)
   ps1LogFmt("arm7", "check same=%u bad=%u", chk.same, chk.bad);
 #endif
  arm7_close();
- spu.spuMemC = NULL;
  spu.sb_thread = spu.sb_thread_;
  free(worker);
  worker = NULL;
+}
+
+/* 1 - on, returns whether the ARM7 works now */
+int arm7_sound(int on)
+{
+ if (spu.bSpuInit) {
+  if (on && worker && a7.dead)
+   exit_spu_thread();
+  spu_config.iUseThread = on;
+  SPUconfigure();
+ }
+ return arm7_active();
+}
+
+int arm7_active(void)
+{
+ return worker != NULL && !a7.dead;
 }
